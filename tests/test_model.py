@@ -172,7 +172,9 @@ def test_overfit_single_batch_sanity() -> None:
     assert final_loss < initial_loss * 0.3
 
 
-@pytest.mark.parametrize("config_name", ["tiny_pt_cpu.yaml", "small_pt_gpu.yaml"])
+@pytest.mark.parametrize(
+    "config_name", ["tiny_pt_cpu.yaml", "small_pt_gpu.yaml", "medium_pt_a100.yaml"]
+)
 def test_repo_yaml_configs_instantiate_model(config_name: str) -> None:
     raw_cfg = load_config(REPO_ROOT / "configs" / config_name)
     model_cfg = ModelConfig.from_experiment_config(raw_cfg)

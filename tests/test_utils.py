@@ -28,7 +28,9 @@ def test_get_device_explicit_and_auto() -> None:
     assert auto_device.type in {"cuda", "mps", "cpu"}
 
 
-@pytest.mark.parametrize("config_name", ["tiny_pt_cpu.yaml", "small_pt_gpu.yaml"])
+@pytest.mark.parametrize(
+    "config_name", ["tiny_pt_cpu.yaml", "small_pt_gpu.yaml", "medium_pt_a100.yaml"]
+)
 def test_load_repo_configs(config_name: str) -> None:
     cfg = load_config(REPO_ROOT / "configs" / config_name)
     assert cfg["data"]["language"] == "pt-BR"

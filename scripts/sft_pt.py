@@ -95,7 +95,7 @@ def parse_instruction_row(row: dict[str, Any]) -> SFTExample | None:
 
 
 def load_sft_examples(
-    source: str,
+    sources: list[str],
     jsonl_path: Path | None,
     tokenizer: Tokenizer,
     max_tokens: int,
@@ -120,20 +120,24 @@ def load_sft_examples(
                 "Biblioteca `datasets` não instalada. Instale com: pip install datasets"
             ) from exc
 
-        spec = SFT_SOURCES[source]
-        print(
-            f"Baixando dataset SFT '{source}' ({spec['repo']}, config={spec['config']})...",
-            flush=True,
-        )
-        if spec["config"] is not None:
-            ds = load_dataset(str(spec["repo"]), str(spec["config"]), split=str(spec["split"]))
-        else:
-            ds = load_dataset(str(spec["repo"]), split=str(spec["split"]))
+        for source in sources:
+            spec = SFT_SOURCES[source]
+            print(
+                f"Baixando dataset SFT '{source}' ({spec['repo']}, config={spec['config']})...",
+                flush=True,
+            )
+            if spec["config"] is not None:
+                ds = load_dataset(str(spec["repo"]), str(spec["config"]), split=str(spec["split"]))
+            else:
+                ds = load_dataset(str(spec["repo"]), split=str(spec["split"]))
 
-        for row in ds:
-            ex = parse_instruction_row(dict(row))
-            if ex is not None:
-                raw_examples.append(ex)
+            count_src = 0
+            for row in ds:
+                ex = parse_instruction_row(dict(row))
+                if ex is not None:
+                    raw_examples.append(ex)
+                    count_src += 1
+            print(f"  -> {count_src:,} pares carregados de '{source}'.", flush=True)
 
     rng = random.Random(seed)
     rng.shuffle(raw_examples)
@@ -162,7 +166,13 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True, help="Checkpoint base (best.pt).")
     parser.add_argument("--tokenizer", type=Path, required=True, help="Tokenizador JSON.")
     parser.add_argument("--output-dir", type=Path, default=Path("runs/sft-pt"))
-    parser.add_argument("--source", choices=sorted(SFT_SOURCES.keys()), default="alpaca")
+    parser.add_argument(
+        "--source",
+        nargs="+",
+        choices=sorted(SFT_SOURCES.keys()),
+        default=["alpaca"],
+        help="Uma ou mais fontes SFT PT-BR (ex.: --source alpaca aira).",
+    )
     parser.add_argument("--jsonl", type=Path, default=None, help="Dataset JSONL local opcional.")
     parser.add_argument("--max-examples", type=int, default=15000)
     parser.add_argument("--epochs", type=int, default=3)
@@ -203,7 +213,7 @@ def main() -> None:
         )
 
     examples = load_sft_examples(
-        source=args.source,
+        sources=args.source,
         jsonl_path=args.jsonl,
         tokenizer=tokenizer,
         max_tokens=model.config.context_length,

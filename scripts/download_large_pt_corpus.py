@@ -1,22 +1,21 @@
-"""Baixa por streaming um corpus grande em português via Hugging Face `datasets`.
+"""Baixa por streaming um corpus grande (ou mistura de fontes) em português via Hugging Face.
 
-Ideal para pré-treinar o modelo de 33,5M parâmetros (`configs/small_pt_gpu.yaml`)
-em GPU (ex.: Google Colab A100 / L4 / T4) sem precisar baixar dumps inteiros de
-dezenas de gigabytes.
+Ideal para pré-treinar modelos de 33,5M (`configs/small_pt_gpu.yaml`) ou 123M
+(`configs/medium_pt_a100.yaml`) em GPU sem precisar baixar dumps inteiros.
 
-Fontes abertas suportadas (`--source`):
+Fontes abertas suportadas:
 - `wikipedia`  : wikimedia/wikipedia (20231101.pt) — português enciclopédico limpo
-- `fineweb2`   : HuggingFaceFW/fineweb-2 (por_Latn) — web filtrada em português
-- `tinystories`: DominuZ/TinyStories-pt-BR — histórias curtas em PT-BR (gera texto
-                 muito fluente rapidamente mesmo em modelos pequenos!)
+- `fineweb2`   : HuggingFaceFW/fineweb-2 (por_Latn) — web filtrada moderna em PT-BR
+- `tinystories`: DominuZ/TinyStories-pt-BR — histórias curtas em PT-BR
 
-Requisito extra:
-    pip install datasets
-
-Uso:
+Exemplos de uso:
+    # Fonte única
     python scripts/download_large_pt_corpus.py --source wikipedia --target-mb 150
-    python scripts/download_large_pt_corpus.py --source tinystories --target-mb 100
-    python scripts/download_large_pt_corpus.py --source fineweb2 --target-mb 200
+
+    # Mistura intercalada (1 GB: 700 MB FineWeb-2 PT + 300 MB Wikipedia PT)
+    python scripts/download_large_pt_corpus.py \
+        --mix fineweb2:700 wikipedia:300 \
+        --output data/raw/mix_pt.txt
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ import argparse
 import os
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -72,21 +72,53 @@ def clean_document(text: str) -> str:
     return text.strip()
 
 
+def parse_mix_specs(mix_args: list[str]) -> list[tuple[str, float]]:
+    """Converte argumentos 'fonte:MB' (ex.: 'fineweb2:700') em lista validada."""
+    parsed: list[tuple[str, float]] = []
+    for item in mix_args:
+        if ":" not in item:
+            raise ValueError(f"Formato inválido em --mix: {item!r}. Use 'fonte:MB'.")
+        name, mb_str = item.split(":", 1)
+        if name not in SOURCES:
+            raise ValueError(f"Fonte desconhecida {name!r}. Opções: {sorted(SOURCES.keys())}")
+        mb = float(mb_str)
+        if mb <= 0:
+            raise ValueError(f"MB deve ser > 0 em {item!r}.")
+        parsed.append((name, mb))
+    return parsed
+
+
+def _open_stream(source_name: str, load_dataset_fn: Any) -> Iterator[dict[str, Any]]:
+    spec = SOURCES[source_name]
+    ds_kwargs: dict[str, Any] = {"split": spec["split"], "streaming": True}
+    if spec["config"] is not None:
+        ds = load_dataset_fn(str(spec["repo"]), str(spec["config"]), **ds_kwargs)
+    else:
+        ds = load_dataset_fn(str(spec["repo"]), **ds_kwargs)
+    return iter(ds)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Baixa corpus grande em português por streaming (Hugging Face)."
+        description="Baixa corpus grande (ou mistura de fontes) em português por streaming."
     )
     parser.add_argument(
         "--source",
         choices=sorted(SOURCES.keys()),
         default="wikipedia",
-        help="Fonte de dados em português.",
+        help="Fonte única (ignorada se --mix for usado).",
     )
     parser.add_argument(
         "--target-mb",
         type=float,
         default=120.0,
-        help="Tamanho alvo aproximado do arquivo de texto em MB (padrão: 120 MB).",
+        help="Tamanho alvo em MB quando usado com --source (padrão: 120 MB).",
+    )
+    parser.add_argument(
+        "--mix",
+        nargs="+",
+        default=None,
+        help="Mistura intercalada 'fonte:MB' (ex.: --mix fineweb2:700 wikipedia:300).",
     )
     parser.add_argument(
         "--min-chars",
@@ -98,7 +130,7 @@ def main() -> None:
         "--output",
         type=Path,
         default=None,
-        help="Arquivo de saída (padrão: data/raw/<source>_pt.txt).",
+        help="Arquivo de saída (padrão: data/raw/<source>_pt.txt ou data/raw/mix_pt.txt).",
     )
     parser.add_argument(
         "--force",
@@ -107,16 +139,27 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    spec = SOURCES[args.source]
-    output_path = args.output or Path(f"data/raw/{args.source}_pt.txt")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    target_bytes = int(args.target_mb * 1024 * 1024)
+    if args.mix:
+        plan = parse_mix_specs(args.mix)
+        default_out = Path("data/raw/mix_pt.txt")
+    else:
+        plan = [(args.source, args.target_mb)]
+        default_out = Path(f"data/raw/{args.source}_pt.txt")
 
-    if not args.force and output_path.exists() and output_path.stat().st_size >= target_bytes:
+    output_path = args.output or default_out
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    total_target_bytes = int(sum(mb for _, mb in plan) * 1024 * 1024)
+
+    if (
+        not args.force
+        and output_path.exists()
+        and output_path.stat().st_size >= int(total_target_bytes * 0.98)
+    ):
         existing_mb = output_path.stat().st_size / (1024 * 1024)
         print(
             f"Arquivo já existe em {output_path} ({existing_mb:.1f} MB). "
-            "Pulando download (use --force para baixar de novo)."
+            "Pulando download (use --force para baixar de novo).",
+            flush=True,
         )
         return
 
@@ -127,50 +170,67 @@ def main() -> None:
             "Biblioteca `datasets` não instalada. Instale com: pip install datasets"
         ) from exc
 
-    print(
-        f"Iniciando streaming de '{args.source}' ({spec['repo']}, config={spec['config']}) "
-        f"-> alvo {args.target_mb:.1f} MB em {output_path}"
-    )
+    plan_desc = ", ".join(f"{name}={mb:.0f}MB" for name, mb in plan)
+    print(f"Iniciando streaming ({plan_desc}) -> {output_path}", flush=True)
 
-    ds_kwargs: dict[str, Any] = {"split": spec["split"], "streaming": True}
-    if spec["config"] is not None:
-        stream = load_dataset(str(spec["repo"]), str(spec["config"]), **ds_kwargs)
-    else:
-        stream = load_dataset(str(spec["repo"]), **ds_kwargs)
+    # Estado por fonte para intercalar proporcionalmente ao alvo de cada uma
+    streams: dict[str, Iterator[dict[str, Any]]] = {
+        name: _open_stream(name, load_dataset) for name, _ in plan
+    }
+    targets: dict[str, int] = {name: int(mb * 1024 * 1024) for name, mb in plan}
+    written: dict[str, int] = {name: 0 for name, _ in plan}
+    docs_by_source: dict[str, int] = {name: 0 for name, _ in plan}
+    active = [name for name, _ in plan]
 
-    written_bytes = 0
-    num_docs = 0
+    total_written = 0
+    total_docs = 0
     sep = "\n\n<|eos|>\n\n"
     sep_bytes = len(sep.encode("utf-8"))
 
     with (
         output_path.open("w", encoding="utf-8") as fout,
-        tqdm(total=target_bytes, unit="B", unit_scale=True, desc=args.source) as pbar,
+        tqdm(total=total_target_bytes, unit="B", unit_scale=True, desc="corpus-pt") as pbar,
     ):
-        for row in stream:
+        while active:
+            # Escolhe sempre a fonte ativa com menor fração concluída (intercalação balanceada!)
+            src = min(active, key=lambda s: written[s] / targets[s])
+            spec = SOURCES[src]
+            try:
+                row = next(streams[src])
+            except StopIteration:
+                active.remove(src)
+                continue
+
             doc = clean_document(extract_text(row, spec["text_field"]))
             if len(doc) < args.min_chars:
                 continue
 
-            if num_docs > 0:
+            if total_docs > 0:
                 fout.write(sep)
-                written_bytes += sep_bytes
+                total_written += sep_bytes
                 pbar.update(sep_bytes)
 
             fout.write(doc)
             doc_bytes = len(doc.encode("utf-8"))
-            written_bytes += doc_bytes
-            num_docs += 1
+            written[src] += doc_bytes
+            docs_by_source[src] += 1
+            total_written += doc_bytes
+            total_docs += 1
             pbar.update(doc_bytes)
 
-            if written_bytes >= target_bytes:
-                break
+            if written[src] >= targets[src]:
+                active.remove(src)
 
         fout.write("\n")
 
     final_mb = output_path.stat().st_size / (1024 * 1024)
+    breakdown = " | ".join(
+        f"{name}: {docs_by_source[name]:,} docs ({written[name] / (1024**2):.1f} MB)"
+        for name, _ in plan
+    )
     print(
-        f"\nConcluído! {num_docs:,} documentos salvos em {output_path} ({final_mb:.1f} MB).",
+        f"\nConcluído! {total_docs:,} documentos salvos em {output_path} ({final_mb:.1f} MB).\n"
+        f"Composição: {breakdown}",
         flush=True,
     )
     sys.stdout.flush()

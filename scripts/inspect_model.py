@@ -35,7 +35,7 @@ def main() -> None:
     seed_everything(42)
 
     print("=== Arquiteturas configuradas no repositório ===")
-    for name in ["tiny_pt_cpu.yaml", "small_pt_gpu.yaml"]:
+    for name in ["tiny_pt_cpu.yaml", "small_pt_gpu.yaml", "medium_pt_a100.yaml"]:
         cfg = ModelConfig.from_experiment_config(load_config(REPO_ROOT / "configs" / name))
         model = MnemosineLM(cfg)
         n_params = model.count_parameters()

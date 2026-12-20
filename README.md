@@ -74,4 +74,5 @@ uv run python scripts/demo_posttrain.py
 
 Para treinar em GPU no **Google Colab**:
 - Teste rápido (1M parâmetros, Machado de Assis): [notebooks/colab_train_pt.ipynb](notebooks/colab_train_pt.ipynb)
-- Treino maior na **A100** (33,5M parâmetros, Wikipedia PT / FineWeb-2 PT / TinyStories PT-BR por streaming): [notebooks/colab_train_33m_a100.ipynb](notebooks/colab_train_33m_a100.ipynb)
+- Treino médio na **A100** (33,5M parâmetros, Wikipedia PT + SFT): [notebooks/colab_train_33m_a100.ipynb](notebooks/colab_train_33m_a100.ipynb)
+- Treino em escala na **A100** (~123M parâmetros, 1 GB FineWeb-2 + Wikipedia PT + SFT 30k): [notebooks/colab_train_125m_a100.ipynb](notebooks/colab_train_125m_a100.ipynb)
