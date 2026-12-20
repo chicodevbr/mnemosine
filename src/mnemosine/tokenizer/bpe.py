@@ -66,6 +66,8 @@ class BPETokenizer(Tokenizer):
             self._vocab[new_id] = self._vocab[a] + self._vocab[b]
 
         self._special_regex = self._compile_special_regex()
+        self._encode_cache: dict[bytes, tuple[int, ...]] = {}
+        self._max_cache_size = 100_000
 
     def _compile_special_regex(self) -> re.Pattern[str] | None:
         if not self._special_tokens:
@@ -166,7 +168,11 @@ class BPETokenizer(Tokenizer):
     def special_tokens(self) -> dict[str, int]:
         return dict(self._special_tokens)
 
-    def _encode_chunk_bytes(self, chunk_bytes: bytes) -> list[int]:
+    def _encode_chunk_bytes(self, chunk_bytes: bytes) -> tuple[int, ...]:
+        cached = self._encode_cache.get(chunk_bytes)
+        if cached is not None:
+            return cached
+
         ids = list(chunk_bytes)
         while len(ids) >= 2:
             # Escolhe o par adjacente que foi aprendido primeiro (menor rank/ID)
@@ -181,7 +187,11 @@ class BPETokenizer(Tokenizer):
             if best_pair is None or best_rank is None:
                 break
             ids = _merge_sequence(ids, best_pair, best_rank)
-        return ids
+
+        result = tuple(ids)
+        if len(self._encode_cache) < self._max_cache_size:
+            self._encode_cache[chunk_bytes] = result
+        return result
 
     def _encode_ordinary(self, text: str) -> list[int]:
         ids: list[int] = []

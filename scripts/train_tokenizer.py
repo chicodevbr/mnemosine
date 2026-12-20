@@ -33,6 +33,18 @@ def main() -> None:
         default=Path("runs/tokenizers"),
         help="Diretório onde os tokenizadores JSON serão salvos.",
     )
+    parser.add_argument(
+        "--max-train-chars",
+        type=int,
+        default=5_000_000,
+        help="Limite de caracteres usados para aprender merges BPE (acelera corpora grandes).",
+    )
+    parser.add_argument(
+        "--max-val-chars",
+        type=int,
+        default=500_000,
+        help="Limite de caracteres de validação usados no benchmark.",
+    )
     args = parser.parse_args()
 
     if not args.input.exists():
@@ -44,8 +56,8 @@ def main() -> None:
     full_text = args.input.read_text(encoding="utf-8")
     # Separa 90% treino / 10% validação para medir compressão fora da amostra
     split_idx = int(len(full_text) * 0.9)
-    train_text = full_text[:split_idx]
-    val_text = full_text[split_idx:]
+    train_text = full_text[:split_idx][: args.max_train_chars]
+    val_text = full_text[split_idx:][: args.max_val_chars]
     val_bytes = len(val_text.encode("utf-8"))
 
     print(

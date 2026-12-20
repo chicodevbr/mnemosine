@@ -108,8 +108,12 @@ def test_resolve_autocast_cpu_stays_float32() -> None:
     assert effective == "float32"
 
 
-def test_colab_notebook_is_valid_nbformat() -> None:
-    nb_path = REPO_ROOT / "notebooks/colab_train_pt.ipynb"
+@pytest.mark.parametrize(
+    "notebook_name",
+    ["colab_train_pt.ipynb", "colab_train_33m_a100.ipynb"],
+)
+def test_colab_notebook_is_valid_nbformat(notebook_name: str) -> None:
+    nb_path = REPO_ROOT / "notebooks" / notebook_name
     nb = json.loads(nb_path.read_text(encoding="utf-8"))
     assert nb["nbformat"] == 4
     assert len(nb["cells"]) >= 6

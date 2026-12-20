@@ -72,4 +72,6 @@ uv run python scripts/generate.py --checkpoint runs/tiny-pt-cpu/best.pt --prompt
 uv run python scripts/demo_posttrain.py
 ```
 
-Para treinar em GPU no **Google Colab**, abra [notebooks/colab_train_pt.ipynb](notebooks/colab_train_pt.ipynb) e selecione o ambiente **GPU T4 / L4 / A100**.
+Para treinar em GPU no **Google Colab**:
+- Teste rápido (1M parâmetros, Machado de Assis): [notebooks/colab_train_pt.ipynb](notebooks/colab_train_pt.ipynb)
+- Treino maior na **A100** (33,5M parâmetros, Wikipedia PT / FineWeb-2 PT / TinyStories PT-BR por streaming): [notebooks/colab_train_33m_a100.ipynb](notebooks/colab_train_33m_a100.ipynb)
