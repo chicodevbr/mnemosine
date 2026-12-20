@@ -9,10 +9,30 @@ from mnemosine.tokenizer.base import Tokenizer
 from mnemosine.utils import seed_everything
 
 DEFAULT_STRATEGIES: dict[str, dict[str, float | int | None]] = {
-    "greedy (temp=0.0)": {"temperature": 0.0, "top_k": None, "top_p": None},
-    "conservador (temp=0.7, top_k=20)": {"temperature": 0.7, "top_k": 20, "top_p": None},
-    "equilibrado (temp=0.8, top_p=0.9)": {"temperature": 0.8, "top_k": 40, "top_p": 0.9},
-    "criativo (temp=1.1, top_p=0.95)": {"temperature": 1.1, "top_k": None, "top_p": 0.95},
+    "greedy (temp=0.0, rep=1.15)": {
+        "temperature": 0.0,
+        "top_k": None,
+        "top_p": None,
+        "repetition_penalty": 1.15,
+    },
+    "conservador (temp=0.7, top_k=20, rep=1.15)": {
+        "temperature": 0.7,
+        "top_k": 20,
+        "top_p": None,
+        "repetition_penalty": 1.15,
+    },
+    "equilibrado (temp=0.8, top_p=0.9, rep=1.15)": {
+        "temperature": 0.8,
+        "top_k": 40,
+        "top_p": 0.9,
+        "repetition_penalty": 1.15,
+    },
+    "criativo (temp=1.1, top_p=0.95)": {
+        "temperature": 1.1,
+        "top_k": None,
+        "top_p": 0.95,
+        "repetition_penalty": 1.0,
+    },
 }
 
 
@@ -44,6 +64,7 @@ def compare_decoding_strategies(
             temperature=float(kwargs["temperature"] or 0.0),
             top_k=int(kwargs["top_k"]) if kwargs["top_k"] is not None else None,
             top_p=float(kwargs["top_p"]) if kwargs["top_p"] is not None else None,
+            repetition_penalty=float(kwargs.get("repetition_penalty") or 1.0),
             eos_token_id=eos_id,
             use_cache=True,
         )

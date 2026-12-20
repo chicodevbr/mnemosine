@@ -120,6 +120,34 @@ def test_generate_sampling_top_k_top_p_and_eos() -> None:
     assert int(out.max()) < 64
 
 
+def test_repetition_penalty_penalizes_positive_and_negative_logits() -> None:
+    from mnemosine.model.transformer import _apply_repetition_penalty
+
+    logits = torch.tensor([[2.0, -2.0, 1.5, -1.0]])
+    generated = torch.tensor([[0, 1]])  # tokens 0 (positivo) e 1 (negativo) já apareceram
+
+    penalized = _apply_repetition_penalty(logits, generated_ids=generated, penalty=2.0)
+    # Token 0 (positivo): dividido por 2 -> 1.0 (menor)
+    assert penalized[0, 0].item() == pytest.approx(1.0)
+    # Token 1 (negativo): multiplicado por 2 -> -4.0 (mais negativo)
+    assert penalized[0, 1].item() == pytest.approx(-4.0)
+    # Tokens não vistos permanecem intactos
+    assert penalized[0, 2].item() == pytest.approx(1.5)
+    assert penalized[0, 3].item() == pytest.approx(-1.0)
+
+    # Geração com repetition_penalty > 1 funciona com e sem KV-Cache de forma idêntica
+    seed_everything(5)
+    model = MnemosineLM(_tiny_config())
+    prompt = torch.randint(0, 64, (1, 5))
+    g1 = model.generate(
+        prompt, max_new_tokens=10, temperature=0.0, repetition_penalty=1.3, use_cache=True
+    )
+    g2 = model.generate(
+        prompt, max_new_tokens=10, temperature=0.0, repetition_penalty=1.3, use_cache=False
+    )
+    assert torch.equal(g1, g2)
+
+
 def test_overfit_single_batch_sanity() -> None:
     """Sanity check: loss inicial ~ ln(vocab_size) e cai rapidamente em 1 batch."""
     seed_everything(123)

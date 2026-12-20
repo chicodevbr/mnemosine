@@ -55,6 +55,31 @@ class TransformerBlock(nn.Module):
         return x, new_cache
 
 
+def _apply_repetition_penalty(
+    logits: torch.Tensor,
+    generated_ids: torch.Tensor,
+    penalty: float,
+    window: int = 64,
+) -> torch.Tensor:
+    """Penaliza tokens já gerados recentemente (Keskar et al. / CTRL).
+
+    Para cada token já visto na janela:
+    - se logit > 0: divide por `penalty` (reduz probabilidade)
+    - se logit < 0: multiplica por `penalty` (torna mais negativo)
+    """
+    if penalty == 1.0:
+        return logits
+
+    out = logits.clone()
+    recent = generated_ids[:, -window:]
+    for row in range(out.shape[0]):
+        unique_ids = torch.unique(recent[row])
+        scores = out[row, unique_ids]
+        penalized = torch.where(scores > 0, scores / penalty, scores * penalty)
+        out[row, unique_ids] = penalized
+    return out
+
+
 def _sample_next_token(
     logits: torch.Tensor,
     temperature: float = 1.0,
@@ -197,10 +222,14 @@ class MnemosineLM(nn.Module):
         temperature: float = 1.0,
         top_k: int | None = None,
         top_p: float | None = None,
+        repetition_penalty: float = 1.0,
         eos_token_id: int | None = None,
         use_cache: bool = True,
     ) -> torch.Tensor:
-        """Gera tokens autoregressivamente com suporte a KV-Cache, top-k e top-p."""
+        """Gera tokens autoregressivamente com KV-Cache, top-k, top-p e repetition_penalty."""
+        if repetition_penalty < 1.0:
+            raise ValueError(f"repetition_penalty ({repetition_penalty}) deve ser >= 1.0.")
+
         was_training = self.training
         self.eval()
 
@@ -224,8 +253,13 @@ class MnemosineLM(nn.Module):
                     idx_cond = generated[:, -self.config.context_length :]
                     out = self.forward(idx_cond, kv_caches=None, use_cache=False)
 
-                next_token = _sample_next_token(
+                step_logits = _apply_repetition_penalty(
                     out.logits[:, -1, :],
+                    generated_ids=generated,
+                    penalty=repetition_penalty,
+                )
+                next_token = _sample_next_token(
+                    step_logits,
                     temperature=temperature,
                     top_k=top_k,
                     top_p=top_p,

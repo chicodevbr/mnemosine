@@ -1,5 +1,6 @@
 import copy
 import math
+from pathlib import Path
 
 import pytest
 import torch
@@ -89,7 +90,7 @@ def test_lora_zero_init_and_exact_merge() -> None:
     assert torch.allclose(trained_lora_logits, merged_logits, atol=1e-5)
 
 
-def test_sft_loss_masking_and_training_convergence() -> None:
+def test_sft_loss_masking_and_training_convergence(tmp_path: Path) -> None:
     seed_everything(7)
     model, tok = _make_model_and_tokenizer()
     ex = SFTExample(
@@ -106,18 +107,30 @@ def test_sft_loss_masking_and_training_convergence() -> None:
     assert y[mask_len] != IGNORE_INDEX
     assert y[-1] == tok.special_tokens["<|eos|>"]
 
-    # Treina SFT completo e confirma queda clara da loss
+    # Treina SFT completo com validação e checkpointing
     examples = [
         ex,
         SFTExample("Como funciona o RoPE?", "Rotaciona consultas e chaves."),
     ]
+    ckpt_dir = tmp_path / "sft_ckpt"
     losses = run_sft(
         model,
         examples=examples,
+        val_examples=examples,
         tokenizer=tok,
-        config=SFTConfig(epochs=25, batch_size=2, learning_rate=1e-2),
+        config=SFTConfig(
+            epochs=30,
+            batch_size=2,
+            learning_rate=1e-2,
+            min_lr=2e-3,
+            device="cpu",
+            checkpoint_dir=str(ckpt_dir),
+        ),
     )
     assert losses[-1] < losses[0] * 0.4
+    assert (ckpt_dir / "sft_best.pt").exists()
+    assert (ckpt_dir / "sft_latest.pt").exists()
+    assert (ckpt_dir / "sft_metrics.jsonl").exists()
 
     # Agora injeta LoRA nas projeções de atenção + MLP e confirma treino com poucos parâmetros
     apply_lora(
@@ -130,7 +143,7 @@ def test_sft_loss_masking_and_training_convergence() -> None:
         model,
         examples=examples,
         tokenizer=tok,
-        config=SFTConfig(epochs=15, batch_size=2, learning_rate=5e-3),
+        config=SFTConfig(epochs=15, batch_size=2, learning_rate=5e-3, device="cpu"),
     )
     assert lora_losses[-1] < lora_losses[0]
 
