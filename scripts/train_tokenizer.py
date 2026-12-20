@@ -74,7 +74,7 @@ def main() -> None:
 
     # 2. BPETokenizer
     t0 = time.perf_counter()
-    bpe_tok = BPETokenizer.train(train_text, vocab_size=args.vocab_size)
+    bpe_tok = BPETokenizer.train(train_text, vocab_size=args.vocab_size, show_progress=True)
     t_bpe = time.perf_counter() - t0
     bpe_val_ids = bpe_tok.encode(val_text)
     bpe_tok.save(args.output_dir / f"bpe_pt_{args.vocab_size}.json")

@@ -17,6 +17,8 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from tqdm import tqdm
+
 from mnemosine.tokenizer.base import Tokenizer
 
 # Padrão Unicode usando apenas a biblioteca padrão `re`:
@@ -68,7 +70,7 @@ class BPETokenizer(Tokenizer):
 
         self._special_regex = self._compile_special_regex()
         self._encode_cache: dict[bytes, tuple[int, ...]] = {}
-        self._max_cache_size = 100_000
+        self._max_cache_size = 500_000
 
     def _compile_special_regex(self) -> re.Pattern[str] | None:
         if not self._special_tokens:
@@ -84,6 +86,7 @@ class BPETokenizer(Tokenizer):
         vocab_size: int,
         special_tokens: tuple[str, ...] | list[str] = DEFAULT_BPE_SPECIAL_TOKENS,
         pattern: str = DEFAULT_PT_PATTERN,
+        show_progress: bool = False,
     ) -> BPETokenizer:
         """Treina merges BPE sobre `text` até atingir `vocab_size` (incluindo especiais)."""
         unique_specials = list(dict.fromkeys(special_tokens))
@@ -122,7 +125,11 @@ class BPETokenizer(Tokenizer):
         merges: dict[tuple[int, int], int] = {}
         next_id = 256
 
-        for _ in range(num_merges):
+        merge_iter = range(num_merges)
+        if show_progress:
+            merge_iter = tqdm(merge_iter, desc="Treinando BPE", unit="merge")
+
+        for _ in merge_iter:
             best_pair: tuple[int, int] | None = None
             while heap:
                 neg_count, a, b = heapq.heappop(heap)
@@ -136,42 +143,39 @@ class BPETokenizer(Tokenizer):
 
             merges[best_pair] = next_id
             affected_indices = list(pair_to_chunks.pop(best_pair, ()))
-            dirty_pairs: set[tuple[int, int]] = set()
+            pair_deltas: dict[tuple[int, int], int] = {}
 
             for idx in affected_indices:
                 seq = chunks[idx]
                 freq = freqs[idx]
-
-                # Remove contribuição antiga deste chunk
-                for pair in set(zip(seq, seq[1:], strict=False)):
-                    if pair != best_pair:
-                        pair_to_chunks[pair].discard(idx)
-                for i in range(len(seq) - 1):
-                    pair = (seq[i], seq[i + 1])
-                    if pair in pair_counts:
-                        pair_counts[pair] -= freq
-                        if pair_counts[pair] <= 0:
-                            del pair_counts[pair]
-                        else:
-                            dirty_pairs.add(pair)
-
-                # Aplica o merge no chunk
                 new_seq = _merge_sequence(seq, best_pair, next_id)
                 chunks[idx] = new_seq
 
-                # Registra os novos pares adjacentes
-                for i in range(len(new_seq) - 1):
-                    pair = (new_seq[i], new_seq[i + 1])
-                    pair_counts[pair] = pair_counts.get(pair, 0) + freq
-                    pair_to_chunks[pair].add(idx)
-                    dirty_pairs.add(pair)
+                old_c_map = Counter(zip(seq, seq[1:], strict=False))
+                new_c_map = Counter(zip(new_seq, new_seq[1:], strict=False))
+
+                for pair, old_c in old_c_map.items():
+                    new_c = new_c_map.get(pair, 0)
+                    if new_c != old_c:
+                        pair_deltas[pair] = pair_deltas.get(pair, 0) + (new_c - old_c) * freq
+                        if new_c == 0 and pair != best_pair:
+                            pair_to_chunks[pair].discard(idx)
+
+                for pair, new_c in new_c_map.items():
+                    if pair not in old_c_map:
+                        pair_deltas[pair] = pair_deltas.get(pair, 0) + new_c * freq
+                        pair_to_chunks[pair].add(idx)
 
             pair_counts.pop(best_pair, None)
-            dirty_pairs.discard(best_pair)
-            for pair in dirty_pairs:
-                cnt = pair_counts.get(pair, 0)
-                if cnt > 0:
-                    heapq.heappush(heap, (-cnt, pair[0], pair[1]))
+            for pair, delta in pair_deltas.items():
+                if pair == best_pair or delta == 0:
+                    continue
+                new_total = pair_counts.get(pair, 0) + delta
+                if new_total <= 0:
+                    pair_counts.pop(pair, None)
+                else:
+                    pair_counts[pair] = new_total
+                    heapq.heappush(heap, (-new_total, pair[0], pair[1]))
 
             next_id += 1
 
