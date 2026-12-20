@@ -22,7 +22,9 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -98,7 +100,25 @@ def main() -> None:
         default=None,
         help="Arquivo de saída (padrão: data/raw/<source>_pt.txt).",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Baixa novamente mesmo que o arquivo de saída já exista.",
+    )
     args = parser.parse_args()
+
+    spec = SOURCES[args.source]
+    output_path = args.output or Path(f"data/raw/{args.source}_pt.txt")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    target_bytes = int(args.target_mb * 1024 * 1024)
+
+    if not args.force and output_path.exists() and output_path.stat().st_size >= target_bytes:
+        existing_mb = output_path.stat().st_size / (1024 * 1024)
+        print(
+            f"Arquivo já existe em {output_path} ({existing_mb:.1f} MB). "
+            "Pulando download (use --force para baixar de novo)."
+        )
+        return
 
     try:
         from datasets import load_dataset
@@ -106,11 +126,6 @@ def main() -> None:
         raise SystemExit(
             "Biblioteca `datasets` não instalada. Instale com: pip install datasets"
         ) from exc
-
-    spec = SOURCES[args.source]
-    output_path = args.output or Path(f"data/raw/{args.source}_pt.txt")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    target_bytes = int(args.target_mb * 1024 * 1024)
 
     print(
         f"Iniciando streaming de '{args.source}' ({spec['repo']}, config={spec['config']}) "
@@ -154,7 +169,14 @@ def main() -> None:
         fout.write("\n")
 
     final_mb = output_path.stat().st_size / (1024 * 1024)
-    print(f"\nConcluído! {num_docs:,} documentos salvos em {output_path} ({final_mb:.1f} MB).")
+    print(
+        f"\nConcluído! {num_docs:,} documentos salvos em {output_path} ({final_mb:.1f} MB).",
+        flush=True,
+    )
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Evita deadlock no encerramento do Python com threads de prefetch do streaming HF/fsspec
+    os._exit(0)
 
 
 if __name__ == "__main__":
