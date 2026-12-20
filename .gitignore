@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Ferramentas de teste e lint
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Dados, checkpoints e logs de treino
+data/raw/
+data/processed/
+checkpoints/
+runs/
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.npy
+*.npz
+
+# Sistema operacional e editores
+.DS_Store
+.vscode/
+.idea/

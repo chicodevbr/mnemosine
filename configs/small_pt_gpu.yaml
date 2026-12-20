@@ -1,0 +1,39 @@
+# Configuração base para pré-treinamento em GPU na nuvem (Colab/Kaggle/RunPod)
+experiment:
+  name: small-pt-gpu
+  seed: 42
+  output_dir: runs/small-pt-gpu
+
+data:
+  language: pt-BR
+  train_bin: data/processed/train.bin
+  val_bin: data/processed/val.bin
+  context_length: 512
+
+tokenizer:
+  type: bpe
+  vocab_size: 16384
+
+model:
+  n_layers: 8
+  n_heads: 8
+  n_kv_heads: 4
+  d_model: 512
+  d_ff: 1536
+  dropout: 0.0
+  norm_eps: 1.0e-5
+  rope_theta: 10000.0
+
+train:
+  device: auto
+  dtype: bfloat16
+  batch_size: 32
+  grad_accum_steps: 4
+  max_steps: 10000
+  eval_interval: 250
+  log_interval: 20
+  learning_rate: 3.0e-4
+  min_lr: 3.0e-5
+  warmup_steps: 500
+  weight_decay: 0.1
+  grad_clip: 1.0
