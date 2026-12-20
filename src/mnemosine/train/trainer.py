@@ -165,7 +165,10 @@ class Pretrainer:
         cfg = self.config
         rng = np.random.default_rng(cfg.seed + self.start_step)
         autocast_ctx, use_scaler, effective_dtype = _resolve_autocast(self.device, cfg.dtype)
-        scaler = torch.cuda.amp.GradScaler(enabled=use_scaler)
+        if hasattr(torch.amp, "GradScaler"):
+            scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+        else:
+            scaler = torch.cuda.amp.GradScaler(enabled=use_scaler)
 
         if verbose and effective_dtype != cfg.dtype and self.device.type == "cuda":
             print(
