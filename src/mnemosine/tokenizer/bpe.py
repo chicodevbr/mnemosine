@@ -11,6 +11,7 @@ Inspirado no GPT-2 / GPT-4 / minbpe, com foco em texto Unicode e português (PT-
 
 from __future__ import annotations
 
+import heapq
 import json
 import re
 from collections import Counter, defaultdict
@@ -112,21 +113,30 @@ class BPETokenizer(Tokenizer):
                 pair_counts[pair] = pair_counts.get(pair, 0) + freq
                 pair_to_chunks[pair].add(idx)
 
-        # 3. Loop principal do BPE: funde iterativamente o par mais frequente
+        # 3. Loop principal do BPE com max-heap (lazy deletion): O(log P) por merge
+        heap: list[tuple[int, int, int]] = [
+            (-count, a, b) for (a, b), count in pair_counts.items() if count > 0
+        ]
+        heapq.heapify(heap)
+
         merges: dict[tuple[int, int], int] = {}
         next_id = 256
 
         for _ in range(num_merges):
-            if not pair_counts:
-                break
-
-            # Desempate determinístico: maior contagem; depois menor (a, b)
-            best_pair = max(pair_counts, key=lambda p: (pair_counts[p], -p[0], -p[1]))
-            if pair_counts[best_pair] < 1:
+            best_pair: tuple[int, int] | None = None
+            while heap:
+                neg_count, a, b = heapq.heappop(heap)
+                candidate = (a, b)
+                current = pair_counts.get(candidate, 0)
+                if current > 0 and -neg_count == current:
+                    best_pair = candidate
+                    break
+            if best_pair is None:
                 break
 
             merges[best_pair] = next_id
             affected_indices = list(pair_to_chunks.pop(best_pair, ()))
+            dirty_pairs: set[tuple[int, int]] = set()
 
             for idx in affected_indices:
                 seq = chunks[idx]
@@ -142,6 +152,8 @@ class BPETokenizer(Tokenizer):
                         pair_counts[pair] -= freq
                         if pair_counts[pair] <= 0:
                             del pair_counts[pair]
+                        else:
+                            dirty_pairs.add(pair)
 
                 # Aplica o merge no chunk
                 new_seq = _merge_sequence(seq, best_pair, next_id)
@@ -152,8 +164,15 @@ class BPETokenizer(Tokenizer):
                     pair = (new_seq[i], new_seq[i + 1])
                     pair_counts[pair] = pair_counts.get(pair, 0) + freq
                     pair_to_chunks[pair].add(idx)
+                    dirty_pairs.add(pair)
 
             pair_counts.pop(best_pair, None)
+            dirty_pairs.discard(best_pair)
+            for pair in dirty_pairs:
+                cnt = pair_counts.get(pair, 0)
+                if cnt > 0:
+                    heapq.heappush(heap, (-cnt, pair[0], pair[1]))
+
             next_id += 1
 
         # 4. Atribui IDs finais aos tokens especiais

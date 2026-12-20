@@ -260,7 +260,8 @@ class Pretrainer:
                     print(
                         f"step {completed_step:5d}/{cfg.max_steps} | "
                         f"train_loss={last_train_loss:.4f} | lr={lr:.2e} | "
-                        f"grad_norm={grad_norm:.2f} | {tok_per_sec:6.0f} tok/s"
+                        f"grad_norm={grad_norm:.2f} | {tok_per_sec:6.0f} tok/s",
+                        flush=True,
                     )
                 t_window = time.perf_counter()
                 steps_in_window = 0
@@ -280,7 +281,8 @@ class Pretrainer:
                     print(
                         f"  [eval step {completed_step:5d}] "
                         f"val_loss={last_val_metrics['val_loss']:.4f} | "
-                        f"val_ppl={last_val_metrics['val_ppl']:.2f}"
+                        f"val_ppl={last_val_metrics['val_ppl']:.2f}",
+                        flush=True,
                     )
 
                 if last_val_metrics["val_loss"] < self.best_val_loss:
