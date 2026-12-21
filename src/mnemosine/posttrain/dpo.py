@@ -73,16 +73,19 @@ def sequence_logprobs(
 ) -> torch.Tensor:
     """Calcula a soma de log-probabilidades em float32 apenas sobre os tokens válidos (resposta).
 
+    Usa `F.cross_entropy(..., reduction="none")` (kernel fundido em CUDA) para evitar
+    materializar o tensor gigante `(B, T, vocab_size)` de `log_softmax` na VRAM.
     Retorna tensor de shape (B,).
     """
-    logits = model(input_ids).logits.float()  # float32 evita erro de arredondamento em bf16/fp16
-    log_probs = F.log_softmax(logits, dim=-1)
-
-    valid_mask = targets != ignore_index
-    safe_targets = torch.where(valid_mask, targets, torch.zeros_like(targets))
-
-    token_logps = torch.gather(log_probs, dim=-1, index=safe_targets.unsqueeze(-1)).squeeze(-1)
-    return (token_logps * valid_mask.to(token_logps.dtype)).sum(dim=-1)
+    logits = model(input_ids).logits  # (B, T, V)
+    bsz, seq_len, vocab = logits.shape
+    neg_token_logps = F.cross_entropy(
+        logits.reshape(-1, vocab).float(),
+        targets.reshape(-1),
+        ignore_index=ignore_index,
+        reduction="none",
+    )
+    return -neg_token_logps.view(bsz, seq_len).sum(dim=-1)
 
 
 def dpo_loss(
