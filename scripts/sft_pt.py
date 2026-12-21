@@ -54,11 +54,6 @@ SFT_SOURCES: dict[str, dict[str, str | None]] = {
         "config": None,
         "split": "train",
     },
-    "faquad": {
-        "repo": "eraldoluis/faquad",
-        "config": None,
-        "split": "train",
-    },
 }
 
 DEFAULT_TEST_PROMPTS = [
