@@ -148,7 +148,7 @@ def test_sft_loss_masking_and_training_convergence(tmp_path: Path) -> None:
     assert lora_losses[-1] < lora_losses[0]
 
 
-def test_dpo_identity_and_alignment_improves_margin() -> None:
+def test_dpo_identity_and_alignment_improves_margin(tmp_path: Path) -> None:
     seed_everything(13)
     policy, tok = _make_model_and_tokenizer()
     ref = copy.deepcopy(policy)
@@ -180,17 +180,31 @@ def test_dpo_identity_and_alignment_improves_margin() -> None:
         ),
     ]
 
+    dpo_dir = tmp_path / "dpo_ckpt"
     apply_lora(policy, rank=4, alpha=8.0)
     history = run_dpo(
         policy_model=policy,
         ref_model=ref,
         preferences=prefs,
+        val_preferences=prefs,
         tokenizer=tok,
-        config=DPOConfig(epochs=25, batch_size=2, beta=0.2, learning_rate=5e-3),
+        config=DPOConfig(
+            epochs=25,
+            batch_size=2,
+            grad_accum_steps=1,
+            beta=0.2,
+            learning_rate=5e-3,
+            min_lr=1e-3,
+            device="cpu",
+            checkpoint_dir=str(dpo_dir),
+        ),
     )
 
     assert history[0]["loss"] == pytest.approx(math.log(2.0), abs=1e-3)
     assert history[-1]["loss"] < 0.35
     assert history[-1]["reward_margin"] > 0.8
     assert history[-1]["reward_accuracy"] == pytest.approx(1.0)
+    assert "val_loss" in history[-1]
+    assert (dpo_dir / "dpo_best.pt").exists()
+    assert (dpo_dir / "dpo_metrics.jsonl").exists()
     assert torch.equal(ref.tok_emb.weight, ref_weight_before)

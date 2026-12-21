@@ -32,6 +32,7 @@ from mnemosine.posttrain import (
     lora_parameter_summary,
     run_sft,
 )
+from mnemosine.rag import build_rag_prompt
 from mnemosine.tokenizer import BPETokenizer, CharTokenizer, Tokenizer
 from mnemosine.train import load_checkpoint
 from mnemosine.utils import get_device, seed_everything
@@ -47,6 +48,16 @@ SFT_SOURCES: dict[str, dict[str, str | None]] = {
         "repo": "nicholasKluge/instruct-aira-dataset-v3",
         "config": None,
         "split": "portuguese",
+    },
+    "squad_pt": {
+        "repo": "nunorc/squad_v1_pt",
+        "config": None,
+        "split": "train",
+    },
+    "faquad": {
+        "repo": "eraldoluis/faquad",
+        "config": None,
+        "split": "train",
     },
 }
 
@@ -69,7 +80,25 @@ def load_any_tokenizer(path: Path) -> Tokenizer:
 
 
 def parse_instruction_row(row: dict[str, Any]) -> SFTExample | None:
-    """Normaliza diferentes esquemas de datasets de instrução em PT-BR para SFTExample."""
+    """Normaliza diferentes esquemas de datasets de instrução / RAG QA em PT-BR."""
+    # Esquema SQuAD / FaQuAD (context + question + answers) -> Context-Grounded SFT!
+    if isinstance(row.get("context"), str) and isinstance(row.get("question"), str):
+        answers = row.get("answers")
+        ans_text = ""
+        if isinstance(answers, dict):
+            texts = answers.get("text")
+            if isinstance(texts, list) and texts:
+                ans_text = str(texts[0]).strip()
+        elif isinstance(answers, str):
+            ans_text = answers.strip()
+        ctx = row["context"].strip()
+        q = row["question"].strip()
+        if ctx and q and ans_text:
+            return SFTExample(
+                prompt=build_rag_prompt(question=q, contexts=[ctx]),
+                response=ans_text,
+            )
+
     # Esquema Alpaca: instruction + input (opcional) + output
     if isinstance(row.get("instruction"), str) and isinstance(row.get("output"), str):
         instr = row["instruction"].strip()
@@ -161,7 +190,7 @@ def load_sft_examples(
         prompt_ids = tokenizer.encode(format_chat_prompt(ex.prompt))
         resp_ids = tokenizer.encode(ex.response)
         total_len = len(prompt_ids) + len(resp_ids) + 1
-        if 4 <= len(resp_ids) and total_len <= max_tokens:
+        if 1 <= len(resp_ids) and total_len <= max_tokens:
             filtered.append(ex)
             if len(filtered) >= max_examples:
                 break
