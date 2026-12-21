@@ -11,7 +11,9 @@ Ideia central:
 
 from __future__ import annotations
 
+import contextlib
 import math
+from collections.abc import Iterator
 
 import torch
 import torch.nn as nn
@@ -43,21 +45,30 @@ class LoRALinear(nn.Module):
         self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
 
         device = base_layer.weight.device
-        dtype = base_layer.weight.dtype
+        # Mantém adaptadores LoRA em float32 mesmo se o modelo base estiver em fp16/bf16
+        # (evita underflow de gradientes no AdamW em T4 fp16 sem precisar de GradScaler!)
+        lora_dtype = (
+            torch.float32
+            if base_layer.weight.dtype in {torch.float16, torch.bfloat16}
+            else base_layer.weight.dtype
+        )
 
         self.lora_a = nn.Parameter(
-            torch.empty((rank, base_layer.in_features), device=device, dtype=dtype)
+            torch.empty((rank, base_layer.in_features), device=device, dtype=lora_dtype)
         )
         self.lora_b = nn.Parameter(
-            torch.zeros((base_layer.out_features, rank), device=device, dtype=dtype)
+            torch.zeros((base_layer.out_features, rank), device=device, dtype=lora_dtype)
         )
         nn.init.kaiming_uniform_(self.lora_a, a=math.sqrt(5))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         base_out = self.base(x)
-        lora_hidden = F.linear(self.dropout(x), self.lora_a)
+        if self.scaling == 0.0:
+            return base_out
+        lora_in = self.dropout(x).to(dtype=self.lora_a.dtype)
+        lora_hidden = F.linear(lora_in, self.lora_a)
         lora_out = F.linear(lora_hidden, self.lora_b) * self.scaling
-        return base_out + lora_out
+        return base_out + lora_out.to(dtype=base_out.dtype)
 
     @torch.no_grad()
     def to_merged_linear(self) -> nn.Linear:
@@ -69,7 +80,7 @@ class LoRALinear(nn.Module):
             device=self.base.weight.device,
             dtype=self.base.weight.dtype,
         )
-        delta_w = (self.lora_b @ self.lora_a) * self.scaling
+        delta_w = ((self.lora_b @ self.lora_a) * self.scaling).to(dtype=self.base.weight.dtype)
         merged.weight.copy_(self.base.weight + delta_w)
         if self.base.bias is not None and merged.bias is not None:
             merged.bias.copy_(self.base.bias)
@@ -124,3 +135,21 @@ def lora_parameter_summary(model: nn.Module) -> dict[str, int | float]:
         "total_params": total,
         "trainable_pct": pct,
     }
+
+
+@contextlib.contextmanager
+def disable_lora(model: nn.Module) -> Iterator[None]:
+    """Desativa temporariamente os ramos LoRA para obter logits exatos do modelo de referência.
+
+    Permite rodar GRPO / DPO com LoRA mantendo apenas UMA cópia do modelo na VRAM!
+    """
+    saved: list[tuple[LoRALinear, float]] = []
+    for module in model.modules():
+        if isinstance(module, LoRALinear):
+            saved.append((module, module.scaling))
+            module.scaling = 0.0
+    try:
+        yield
+    finally:
+        for module, orig_scaling in saved:
+            module.scaling = orig_scaling

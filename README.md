@@ -78,3 +78,4 @@ Para treinar em GPU no **Google Colab**:
 - Treino em escala na **A100/L4** (~123M parâmetros, 1 GB FineWeb-2 + Wikipedia PT + SFT 30k): [notebooks/colab_train_125m_a100.ipynb](notebooks/colab_train_125m_a100.ipynb)
 - Alinhamento **DPO + Context-Grounded SFT + RAG (BM25)** sobre o 123M (roda até em T4/L4): [notebooks/colab_dpo_rag_125m.ipynb](notebooks/colab_dpo_rag_125m.ipynb)
 - **Open-Weight (`Qwen2.5-3B`) + RAG BM25 + Destilação Professor → Aluno (`Mnemosine 123M`)**: [notebooks/colab_qwen_rag_distill.ipynb](notebooks/colab_qwen_rag_distill.ipynb)
+- **GRPO / RLVR (estilo DeepSeek-R1) do zero** em PT-BR (`Qwen2.5-1.5B` + `Mnemosine 123M`): [notebooks/colab_grpo_reasoning.ipynb](notebooks/colab_grpo_reasoning.ipynb)

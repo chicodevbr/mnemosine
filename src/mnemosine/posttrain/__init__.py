@@ -1,4 +1,4 @@
-"""Fase 4: Pós-treinamento (LoRA do zero, SFT com loss masking e alinhamento DPO)."""
+"""Fase 4+: Pós-treinamento (LoRA, SFT com loss masking, DPO e GRPO/RLVR estilo DeepSeek-R1)."""
 
 from mnemosine.posttrain.dpo import (
     DPOConfig,
@@ -7,11 +7,29 @@ from mnemosine.posttrain.dpo import (
     run_dpo,
     sequence_logprobs,
 )
+from mnemosine.posttrain.grpo import (
+    GRPOConfig,
+    compute_group_advantages,
+    grpo_loss,
+    run_grpo,
+    schulman_kl_approx,
+    token_logprobs,
+)
 from mnemosine.posttrain.lora import (
     LoRALinear,
     apply_lora,
+    disable_lora,
     lora_parameter_summary,
     merge_lora,
+)
+from mnemosine.posttrain.rl_tasks import (
+    COT_SYSTEM_INSTRUCTION,
+    VerifiableTask,
+    compute_verifiable_reward,
+    extract_xml_answer,
+    generate_pt_math_tasks,
+    has_valid_cot_format,
+    make_cold_start_sft_examples,
 )
 from mnemosine.posttrain.sft import (
     IGNORE_INDEX,
@@ -26,6 +44,7 @@ from mnemosine.posttrain.sft import (
 __all__ = [
     "LoRALinear",
     "apply_lora",
+    "disable_lora",
     "merge_lora",
     "lora_parameter_summary",
     "IGNORE_INDEX",
@@ -40,4 +59,17 @@ __all__ = [
     "sequence_logprobs",
     "dpo_loss",
     "run_dpo",
+    "COT_SYSTEM_INSTRUCTION",
+    "VerifiableTask",
+    "extract_xml_answer",
+    "has_valid_cot_format",
+    "compute_verifiable_reward",
+    "generate_pt_math_tasks",
+    "make_cold_start_sft_examples",
+    "GRPOConfig",
+    "compute_group_advantages",
+    "schulman_kl_approx",
+    "token_logprobs",
+    "grpo_loss",
+    "run_grpo",
 ]
