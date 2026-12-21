@@ -45,8 +45,8 @@ SFT_SOURCES: dict[str, dict[str, str | None]] = {
     },
     "aira": {
         "repo": "nicholasKluge/instruct-aira-dataset-v3",
-        "config": "portuguese",
-        "split": "train",
+        "config": None,
+        "split": "portuguese",
     },
 }
 
@@ -79,10 +79,12 @@ def parse_instruction_row(row: dict[str, Any]) -> SFTExample | None:
         if prompt and response:
             return SFTExample(prompt=prompt, response=response)
 
-    # Esquema prompt / completion (ou response / answer)
+    # Esquema prompt / completion (ou response / answer / user-assistant)
     for p_key, r_key in (
         ("prompt", "completion"),
         ("prompt", "response"),
+        ("user", "assistant"),
+        ("user", "model"),
         ("question", "answer"),
         ("pergunta", "resposta"),
     ):
@@ -90,6 +92,17 @@ def parse_instruction_row(row: dict[str, Any]) -> SFTExample | None:
             p, r = row[p_key].strip(), row[r_key].strip()
             if p and r:
                 return SFTExample(prompt=p, response=r)
+
+    # Esquema chat em lista de mensagens [{"role": "user", "content": ...}, ...]
+    for list_key in ("messages", "conversations"):
+        turns = row.get(list_key)
+        if isinstance(turns, list) and len(turns) >= 2:
+            first, second = turns[0], turns[1]
+            if isinstance(first, dict) and isinstance(second, dict):
+                p = str(first.get("content") or first.get("value") or "").strip()
+                r = str(second.get("content") or second.get("value") or "").strip()
+                if p and r:
+                    return SFTExample(prompt=p, response=r)
 
     return None
 
