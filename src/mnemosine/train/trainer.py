@@ -295,6 +295,16 @@ class Pretrainer:
                         best_val_loss=self.best_val_loss,
                     )
 
+                # Ponto de retomada: grava `latest.pt` a cada avaliação (não só no fim),
+                # para que `--resume latest.pt` funcione se a sessão cair no meio do treino.
+                save_checkpoint(
+                    path=self.output_dir / "latest.pt",
+                    model=self.model,
+                    optimizer=self.optimizer,
+                    step=completed_step,
+                    best_val_loss=self.best_val_loss,
+                )
+
         save_checkpoint(
             path=self.output_dir / "latest.pt",
             model=self.model,
