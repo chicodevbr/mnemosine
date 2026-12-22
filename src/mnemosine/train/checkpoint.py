@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -33,15 +34,24 @@ def save_checkpoint(
     }
     if extra:
         payload["extra"] = extra
-    torch.save(payload, out_path)
+
+    # Grava em arquivo temporário e troca no fim: se a sessão (ex.: Colab) cair no meio
+    # da escrita, o checkpoint anterior continua íntegro em vez de ficar corrompido.
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    torch.save(payload, tmp_path)
+    os.replace(tmp_path, out_path)
 
 
 def load_checkpoint(
     path: str | Path,
     device: str | torch.device = "cpu",
 ) -> tuple[MnemosineLM, dict[str, Any]]:
-    """Reconstrói `MnemosineLM` com pesos carregados e retorna `(model, payload)`."""
-    payload: dict[str, Any] = torch.load(Path(path), map_location=device, weights_only=False)
+    """Reconstrói `MnemosineLM` com pesos carregados e retorna `(model, payload)`.
+
+    Usa `weights_only=True`: o checkpoint só contém tensores e tipos simples, e assim
+    um arquivo `.pt` de origem desconhecida não consegue executar código via pickle.
+    """
+    payload: dict[str, Any] = torch.load(Path(path), map_location=device, weights_only=True)
     model_cfg = ModelConfig(**payload["model_config"])
     model = MnemosineLM(model_cfg).to(device)
     model.load_state_dict(payload["model_state_dict"])

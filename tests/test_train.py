@@ -144,3 +144,94 @@ def test_pretrainer_end_to_end_and_resume(tmp_path: Path) -> None:
     resumed_trainer.train(verbose=False)
     _, payload2 = load_checkpoint(out_dir / "latest.pt", device="cpu")
     assert payload2["step"] == 40
+
+
+class _InterrupcaoSimulada(Exception):
+    """Simula a queda da sessão (ex.: Colab desconectado) no meio do treino."""
+
+
+def _cenario_minimo(tmp_path: Path) -> tuple[ModelConfig, TokenMemmapDataset, TokenMemmapDataset]:
+    pattern = np.tile(np.arange(1, 17, dtype=np.uint16), 80)
+    train_bin = tmp_path / "train.bin"
+    val_bin = tmp_path / "val.bin"
+    pattern.tofile(train_bin)
+    pattern[:400].tofile(val_bin)
+    model_cfg = ModelConfig(
+        vocab_size=32,
+        context_length=16,
+        n_layers=2,
+        n_heads=2,
+        n_kv_heads=1,
+        d_model=32,
+        d_ff=64,
+    )
+    train_ds = TokenMemmapDataset(train_bin, context_length=16, dtype=np.uint16)
+    val_ds = TokenMemmapDataset(val_bin, context_length=16, dtype=np.uint16)
+    return model_cfg, train_ds, val_ds
+
+
+def test_latest_checkpoint_saved_during_training_allows_resume(tmp_path: Path) -> None:
+    seed_everything(0)
+    model_cfg, train_ds, val_ds = _cenario_minimo(tmp_path)
+    out_dir = tmp_path / "run"
+    train_cfg = TrainConfig(
+        output_dir=str(out_dir),
+        device="cpu",
+        batch_size=4,
+        grad_accum_steps=1,
+        max_steps=40,
+        eval_interval=10,
+        eval_batches=2,
+        log_interval=10,
+        warmup_steps=2,
+    )
+    trainer = Pretrainer(MnemosineLM(model_cfg), train_ds, val_ds, train_cfg)
+
+    # Derruba o treino no 23º lote de treino (depois das avaliações dos passos 10 e 20)
+    original_sample = train_ds.sample_batch
+    calls = {"n": 0}
+
+    def sample_que_cai(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 23:
+            raise _InterrupcaoSimulada
+        return original_sample(*args, **kwargs)
+
+    train_ds.sample_batch = sample_que_cai  # type: ignore[method-assign]
+    with pytest.raises(_InterrupcaoSimulada):
+        trainer.train(verbose=False)
+    train_ds.sample_batch = original_sample  # type: ignore[method-assign]
+
+    latest = out_dir / "latest.pt"
+    assert latest.exists(), "latest.pt deve existir antes do fim do treino"
+    assert not (out_dir / "latest.pt.tmp").exists()
+    _, payload = load_checkpoint(latest, device="cpu")
+    assert payload["step"] == 20
+
+    resumed = Pretrainer(MnemosineLM(model_cfg), train_ds, val_ds, train_cfg)
+    resumed.resume(latest)
+    assert resumed.start_step == 20
+    resumed.train(verbose=False)
+    _, final_payload = load_checkpoint(latest, device="cpu")
+    assert final_payload["step"] == 40
+
+
+class _ObjetoArbitrario:
+    """Classe fora da lista segura do `torch.load(weights_only=True)`."""
+
+
+def test_load_checkpoint_rejects_arbitrary_pickled_objects(tmp_path: Path) -> None:
+    model_cfg, _, _ = _cenario_minimo(tmp_path)
+    model = MnemosineLM(model_cfg)
+    malicioso = tmp_path / "malicioso.pt"
+    torch.save(
+        {
+            "step": 1,
+            "model_config": {"vocab_size": 32},
+            "model_state_dict": model.state_dict(),
+            "carga": _ObjetoArbitrario(),
+        },
+        malicioso,
+    )
+    with pytest.raises(Exception, match="(?i)weights_only|unpickl"):
+        load_checkpoint(malicioso, device="cpu")
