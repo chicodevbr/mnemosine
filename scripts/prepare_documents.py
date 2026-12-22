@@ -22,6 +22,8 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from tqdm import tqdm
+
 from mnemosine.data import PipelineStats, prepare_document_dataset
 from mnemosine.tokenizer import BPETokenizer, CharTokenizer, Tokenizer
 
@@ -112,9 +114,15 @@ def main() -> None:
     t0 = time.perf_counter()
     for spec in args.input:
         name, path = parse_source(spec)
-        print(f"Processando fonte {name!r}: {path}")
-        stats = prepare_document_dataset(
+        print(f"Processando fonte {name!r}: {path}", flush=True)
+        docs_iter = tqdm(
             iter_documents(path, args.text_field),
+            desc=f"Prep {name}",
+            unit="doc",
+            mininterval=1.0,
+        )
+        stats = prepare_document_dataset(
+            docs_iter,
             tokenizer,
             args.train_out,
             args.val_out,
