@@ -162,7 +162,7 @@ Traço    :
 mnemosine/
 ├── pyproject.toml                       # Dependências (core + extra opcional [hf]), pytest e ruff
 ├── .github/workflows/testes.yml         # CI com Ruff + Pytest (PyTorch CPU)
-├── configs/                             # Presets YAML: tiny (CPU), small (33M), medium (123M e 2,5B Chinchilla)
+├── configs/                             # Presets YAML: tiny (CPU), small (33M), medium (123M) e large (332M)
 ├── docs/assets/                         # Gráficos reais dos experimentos
 ├── src/mnemosine/
 │   ├── autograd/                        # Fase 0.5: Autograd escalar e camadas matriciais em NumPy
@@ -176,7 +176,7 @@ mnemosine/
 │   ├── agents/                          # ToolRegistry, calc AST, busca BM25, <obs> masking e ToolAgent
 │   └── utils.py                         # Seeds, device auto-detect, YAML e logging
 ├── scripts/                             # CLIs completos (pretrain, sft, dpo, grpo, distill, rag, tool agent)
-├── notebooks/                           # 8 notebooks prontos para Google Colab (T4 / L4 / A100)
+├── notebooks/                           # 9 notebooks prontos para Google Colab (T4 / L4 / A100)
 └── tests/                               # Suíte de testes automatizados (pytest)
 ```
 
@@ -189,7 +189,8 @@ mnemosine/
 | [`colab_train_pt.ipynb`](notebooks/colab_train_pt.ipynb) | Pré-treino rápido (~1M parâmetros) em Machado de Assis | T4 (gratuito) |
 | [`colab_train_33m_a100.ipynb`](notebooks/colab_train_33m_a100.ipynb) | Pré-treino 33,5M na Wikipedia PT + SFT + Chat | A100 / L4 |
 | [`colab_train_125m_a100.ipynb`](notebooks/colab_train_125m_a100.ipynb) | Pré-treino 123M em FineWeb-2 + Wikipedia PT (1 GB) + SFT 30k | A100 / L4 |
-| [`colab_train_125m_2p5b_chinchilla.ipynb`](notebooks/colab_train_125m_2p5b_chinchilla.ipynb) | **Receita Chinchilla 2,55B tokens** (dedup + filtro + `<\|eos\|>` packing + auto-shutdown) | A100 |
+| [`colab_train_125m_2p5b_chinchilla.ipynb`](notebooks/colab_train_125m_2p5b_chinchilla.ipynb) | **Receita Chinchilla 2,55B tokens** (~123M, dedup + filtro + `<\|eos\|>` packing + auto-shutdown) | A100 |
+| [`colab_train_350m_chinchilla.ipynb`](notebooks/colab_train_350m_chinchilla.ipynb) | **Receita Chinchilla 6,65B tokens** (~332M, 28L, dedup + `<\|eos\|>` packing + eval `--val-bin`) | A100 / L4 |
 | [`colab_dpo_rag_125m.ipynb`](notebooks/colab_dpo_rag_125m.ipynb) | DPO + Context-Grounded SFT (`SQuAD-PT`) + RAG BM25 no 123M | T4 / L4 |
 | [`colab_qwen_rag_distill.ipynb`](notebooks/colab_qwen_rag_distill.ipynb) | RAG BM25 com `Qwen2.5-3B-Instruct` + Destilação Professor → Aluno (`Mnemosine 123M`) | T4 / L4 |
 | [`colab_grpo_reasoning.ipynb`](notebooks/colab_grpo_reasoning.ipynb) | RLVR / **GRPO (estilo DeepSeek-R1)** do zero em PT-BR (`Qwen2.5-1.5B` e `Mnemosine 123M`) | T4 / L4 |
