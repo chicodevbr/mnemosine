@@ -104,3 +104,37 @@ def test_prepare_document_dataset_parallel_matches_sequential(tmp_path: Path) ->
     assert stats.documents_kept == 2
     assert par_train.read_bytes() == seq_train.read_bytes()
     assert par_val.read_bytes() == seq_val.read_bytes()
+
+
+def test_prepare_document_dataset_deduplicates_across_sources(tmp_path: Path) -> None:
+    tok = _tokenizer()
+    train_bin = tmp_path / "train.bin"
+    val_bin = tmp_path / "val.bin"
+    seen: set[str] = set()
+
+    stats = prepare_document_dataset(
+        [DOC_A],
+        tok,
+        train_bin,
+        val_bin,
+        val_fraction=0.5,
+        min_chars=100,
+        source_name="fineweb2",
+        seen_hashes=seen,
+    )
+    # Mesmo DOC_A (em maiúsculas) aparece na segunda fonte e deve ser descartado como duplicado
+    stats = prepare_document_dataset(
+        [DOC_A.upper(), DOC_B],
+        tok,
+        train_bin,
+        val_bin,
+        val_fraction=0.5,
+        min_chars=100,
+        source_name="wikipedia",
+        stats=stats,
+        seen_hashes=seen,
+    )
+
+    assert stats.documents_kept == 2
+    assert stats.duplicates_dropped == 1
+    assert stats.sources == {"fineweb2": 1, "wikipedia": 1}

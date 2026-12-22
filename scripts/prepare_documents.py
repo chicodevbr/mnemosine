@@ -108,6 +108,7 @@ def main() -> None:
     print(f"Tokenizador carregado: {args.tokenizer} (vocab_size={tokenizer.vocab_size})")
 
     stats: PipelineStats | None = None
+    seen_hashes: set[str] = set()
     t0 = time.perf_counter()
     for spec in args.input:
         name, path = parse_source(spec)
@@ -123,6 +124,7 @@ def main() -> None:
             min_alpha_ratio=args.min_alpha_ratio,
             source_name=name,
             stats=stats,
+            seen_hashes=seen_hashes,
             n_workers=args.workers,
         )
 
@@ -137,6 +139,11 @@ def main() -> None:
         f"(duplicados={stats.duplicates_dropped:,}, filtrados={stats.filtered_dropped:,}) | "
         f"train={stats.train_tokens:,} tokens | val={stats.val_tokens:,} tokens"
     )
+    if stats.val_tokens == 0:
+        print(
+            "[aviso] Nenhum documento caiu na validação (val_tokens=0). "
+            "Para corpora pequenos, aumente --val-fraction (ex.: 0.05)."
+        )
     print(f"Receita de dados gravada em {stats_path}")
 
 

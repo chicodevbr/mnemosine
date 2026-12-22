@@ -114,9 +114,10 @@ def iter_unique_quality_documents(
     stats: PipelineStats,
     min_chars: int = 200,
     min_alpha_ratio: float = 0.6,
+    seen_hashes: set[str] | None = None,
 ) -> Iterator[tuple[str, str]]:
     """Gera (texto, hash) dos documentos que passam no filtro e não duplicam."""
-    seen: set[str] = set()
+    seen = seen_hashes if seen_hashes is not None else set()
     for text in documents:
         stats.documents_seen += 1
         if not passes_quality_filter(
@@ -165,6 +166,7 @@ def prepare_document_dataset(
     min_alpha_ratio: float = 0.6,
     source_name: str | None = None,
     stats: PipelineStats | None = None,
+    seen_hashes: set[str] | None = None,
     n_workers: int = 1,
 ) -> PipelineStats:
     """Tokeniza documentos com EOS ao final e grava `train.bin`/`val.bin`.
@@ -197,7 +199,11 @@ def prepare_document_dataset(
 
     kept_before = stats.documents_kept
     unique_docs = iter_unique_quality_documents(
-        documents, stats, min_chars=min_chars, min_alpha_ratio=min_alpha_ratio
+        documents,
+        stats,
+        min_chars=min_chars,
+        min_alpha_ratio=min_alpha_ratio,
+        seen_hashes=seen_hashes,
     )
 
     def write_encoded(encoded: Iterable[tuple[str, list[int]]], f_train, f_val) -> None:  # noqa: ANN001

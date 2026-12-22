@@ -29,7 +29,13 @@ def test_get_device_explicit_and_auto() -> None:
 
 
 @pytest.mark.parametrize(
-    "config_name", ["tiny_pt_cpu.yaml", "small_pt_gpu.yaml", "medium_pt_a100.yaml"]
+    "config_name",
+    [
+        "tiny_pt_cpu.yaml",
+        "small_pt_gpu.yaml",
+        "medium_pt_a100.yaml",
+        "medium_pt_a100_2p5b.yaml",
+    ],
 )
 def test_load_repo_configs(config_name: str) -> None:
     cfg = load_config(REPO_ROOT / "configs" / config_name)
