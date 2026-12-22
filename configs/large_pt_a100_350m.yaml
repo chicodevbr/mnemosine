@@ -1,0 +1,49 @@
+# Large (~332M) perto do otimo de Chinchilla: ~6,65B tokens
+# (~20 tokens/parametro). Estimativa na A100, pelo throughput medido do
+# medium 2,5B (4h, ~41% MFU): ~29h de GPU.
+# Dados: pipeline por documento (scripts/prepare_documents.py) com dedup,
+# filtro de qualidade, split por documento e packing com <|eos|>.
+# Mistura alvo: ~85% FineWeb-2 PT, ~15% Wikipedia PT.
+experiment:
+  name: large-pt-350m-6p65b
+  seed: 42
+  output_dir: runs/large-pt-350m-6p65b
+
+data:
+  language: pt-BR
+  train_bin: data/processed/train.bin
+  val_bin: data/processed/val.bin
+  context_length: 1024
+
+tokenizer:
+  type: bpe
+  vocab_size: 16384
+
+model:
+  n_layers: 28
+  n_heads: 16
+  n_kv_heads: 4
+  d_model: 1024
+  d_ff: 2816
+  dropout: 0.0
+  norm_eps: 1.0e-5
+  rope_theta: 10000.0
+  tie_weights: true
+
+train:
+  device: auto
+  dtype: bfloat16
+  compile_model: true
+  # 16 x 32 x 1024 = 524.288 tokens/step; 12.700 steps ~= 6,66B tokens
+  batch_size: 16
+  grad_accum_steps: 32
+  max_steps: 12700
+  eval_interval: 500
+  eval_batches: 20
+  log_interval: 25
+  # Modelo maior + batch 2x o do medium 2,5B -> LR um pouco menor
+  learning_rate: 4.0e-4
+  min_lr: 4.0e-5
+  warmup_steps: 300
+  weight_decay: 0.1
+  grad_clip: 1.0

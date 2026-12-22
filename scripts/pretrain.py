@@ -23,6 +23,9 @@ def main() -> None:
     parser.add_argument(
         "--batch-size", type=int, default=None, help="Sobrescreve train.batch_size."
     )
+    parser.add_argument(
+        "--grad-accum-steps", type=int, default=None, help="Sobrescreve train.grad_accum_steps."
+    )
     parser.add_argument("--eval-interval", type=int, default=None)
     parser.add_argument("--log-interval", type=int, default=None)
     parser.add_argument("--output-dir", type=Path, default=None, help="Diretório de checkpoints.")
@@ -43,6 +46,8 @@ def main() -> None:
         train_cfg.max_steps = args.max_steps
     if args.batch_size is not None:
         train_cfg.batch_size = args.batch_size
+    if args.grad_accum_steps is not None:
+        train_cfg.grad_accum_steps = args.grad_accum_steps
     if args.eval_interval is not None:
         train_cfg.eval_interval = args.eval_interval
     if args.log_interval is not None:

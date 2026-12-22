@@ -115,6 +115,7 @@ def test_resolve_autocast_cpu_stays_float32() -> None:
         "colab_train_33m_a100.ipynb",
         "colab_train_125m_a100.ipynb",
         "colab_train_125m_2p5b_chinchilla.ipynb",
+        "colab_train_350m_chinchilla.ipynb",
         "colab_dpo_rag_125m.ipynb",
         "colab_qwen_rag_distill.ipynb",
         "colab_grpo_reasoning.ipynb",
