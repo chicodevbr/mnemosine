@@ -154,7 +154,8 @@ def load_sft_examples(
             from datasets import load_dataset
         except ImportError as exc:
             raise SystemExit(
-                "Biblioteca `datasets` não instalada. Instale com: pip install datasets"
+                "Biblioteca `datasets` não instalada. Instale com: "
+                "uv sync --extra hf (ou pip install -e \".[hf]\")"
             ) from exc
 
         for source in sources:

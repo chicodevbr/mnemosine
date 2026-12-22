@@ -1,0 +1,39 @@
+name: Testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # PyTorch só para CPU: evita baixar ~2 GB de bibliotecas CUDA no runner
+      UV_TORCH_BACKEND: cpu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          activate-environment: true
+
+      - name: Instalar dependências
+        run: uv pip install -e . pytest ruff
+
+      - name: Ruff (lint)
+        run: ruff check .
+
+      - name: Pytest
+        run: python -m pytest

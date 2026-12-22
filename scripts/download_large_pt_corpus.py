@@ -167,7 +167,8 @@ def main() -> None:
         from datasets import load_dataset
     except ImportError as exc:
         raise SystemExit(
-            "Biblioteca `datasets` não instalada. Instale com: pip install datasets"
+            "Biblioteca `datasets` não instalada. Instale com: "
+            "uv sync --extra hf (ou pip install -e \".[hf]\")"
         ) from exc
 
     plan_desc = ", ".join(f"{name}={mb:.0f}MB" for name, mb in plan)

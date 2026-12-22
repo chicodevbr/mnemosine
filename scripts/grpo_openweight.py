@@ -107,7 +107,8 @@ def main() -> None:
         from transformers import AutoModelForCausalLM, AutoTokenizer
     except ImportError as exc:
         raise SystemExit(
-            "Instale `transformers` e `accelerate`: pip install transformers accelerate"
+            "Instale `transformers` e `accelerate`: "
+            "uv sync --extra hf (ou pip install -e \".[hf]\")"
         ) from exc
 
     seed_everything(args.seed)
@@ -126,7 +127,7 @@ def main() -> None:
 
     model = AutoModelForCausalLM.from_pretrained(
         args.model,
-        torch_dtype=dtype,
+        dtype=dtype,
         device_map="auto" if torch.cuda.is_available() else None,
     )
     if hasattr(model, "gradient_checkpointing_enable"):

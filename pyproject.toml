@@ -17,6 +17,15 @@ dependencies = [
     "torch>=2.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 
+[project.optional-dependencies]
+# Bibliotecas usadas só pelos scripts de dados, destilação, RAG open-weight e GRPO open-weight.
+# Instale com: uv sync --extra hf   (ou, no Colab: pip install -e ".[hf]")
+hf = [
+    "datasets>=4.0,<6",
+    "transformers>=4.56,<6",
+    "accelerate>=1.0,<2",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",
