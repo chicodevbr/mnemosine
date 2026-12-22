@@ -1,65 +1,222 @@
-# Mnemosine
+# Mnemosine — LLMs do Zero em Português (PT-BR)
 
-Projeto de estudo prático para construir, treinar e alinhar **Large Language Models (LLMs) do zero**, com foco inicial em **português (PT-BR)**.
+[![Testes](https://github.com/chicodevbr/mnemosine/actions/workflows/testes.yml/badge.svg)](https://github.com/chicodevbr/mnemosine/actions/workflows/testes.yml)
+![Python](https://img.shields.io/badge/python-%3E%3D3.11-blue)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.2%2B-ee4c2c)
+![Ruff](https://img.shields.io/badge/lint-ruff-261230)
 
-## Roteiro de Estudo e Implementação
+**Mnemosine** é um projeto de engenharia e estudo prático que implementa **toda a pilha moderna de um Large Language Model (LLM) do zero**, em português (PT-BR) — do cálculo manual de gradientes em NumPy até um modelo Transformer de **123M de parâmetros** pré-treinado em **2,55 bilhões de tokens (receita Chinchilla)** e transformado em um **Agente com Tool Calling multi-step**.
 
-- [x] **Fase 0 — Fundação do Projeto**: estrutura modular, `uv`, configuração de experimentos, reprodutibilidade e testes.
-- [x] **Fase 0.5 — Revisão de Backpropagation na Mão (`autograd/`)**: motor de diferenciação automática escalar e operações matriciais em NumPy (linear, softmax, cross-entropy, RMSNorm, attention) validadas contra PyTorch.
-- [x] **Fase 1 — Tokenização (`tokenizer/`)**: tokenizador por caractere (`CharTokenizer`) e **BPE** do zero (`BPETokenizer`) avaliado em corpus em português.
-- [x] **Fase 2 — Arquitetura Transformer (`model/`)**: Decoder-only moderno com `RMSNorm`, `RoPE`, `Causal Self-Attention` / `GQA`, `SwiGLU` e geração com `KV-Cache`.
-- [x] **Fase 3 — Pré-treinamento (`data/`, `train/`)**: preparação de corpus em PT-BR com `memmap`, `AdamW`, *warmup + cosine decay*, *gradient clipping/accumulation* e *checkpointing*.
-- [x] **Fase 4 — Pós-treinamento (`posttrain/`)**: SFT (*Supervised Fine-Tuning*) com *loss masking*, LoRA do zero e alinhamento com DPO.
-- [x] **Fase 5 — Avaliação e Escala (`eval/`)**: *perplexity* determinística, *bits-per-byte* (BPB), comparação de decodificação, suporte automático `bf16`/`fp16` para GPU/Colab (`notebooks/colab_train_pt.ipynb`) e estimativa de FLOPs.
+Sem frameworks opacos de treino no núcleo: tokenizador, Transformer, otimizador, loop distribuído/AMP, LoRA, SFT, DPO, BM25 RAG, GRPO (RLVR) e loop de ferramentas foram escritos do zero, testados com `pytest` e validados em experimentos reais em GPU (T4, L4 e A100).
+
+---
+
+## Visão Geral da Arquitetura & Pipeline
+
+```mermaid
+flowchart LR
+    A["Corpus PT-BR<br/>FineWeb-2 + Wikipedia<br/>(3,43M docs | 10 GB)"] --> B["Tokenizador BPE<br/>Byte-Level 16.384<br/>(4,08 bytes/tok)"]
+    B --> C["Pipeline Documental<br/>Dedup SHA-256 + Filtro<br/>+ Packing EOS"]
+    C --> D["Pre-training 123M<br/>RMSNorm · RoPE · GQA<br/>SwiGLU · 2,55B tokens"]
+    D --> E["Post-training<br/>LoRA · SFT · DPO<br/>Destilação Qwen2.5"]
+    E --> F["RLVR / GRPO<br/>Estilo DeepSeek-R1<br/>Schulman k3 KL"]
+    E --> G["Agente Tool Calling<br/>calc AST + busca BM25<br/>obs Loss Masking"]
+```
+
+### Componentes Implementados do Zero
+
+| Camada | Módulo | O que foi construído |
+|---|---|---|
+| **Autograd** | `src/mnemosine/autograd/` | Motor escalar (`Value`) e camadas matriciais em NumPy (`Linear`, `Softmax`, `CrossEntropy`, `RMSNorm`, `Attention`) validados contra `torch.autograd` com erro `< 1e-10`. |
+| **Tokenização** | `src/mnemosine/tokenizer/` | `CharTokenizer` e **Byte-Level BPE** com fila de prioridade (`heapq`), deltas exatos de pares e cache de codificação (treina 16.384 tokens em ~4–6s). |
+| **Modelo** | `src/mnemosine/model/` | Transformer Decoder-Only moderno: `RMSNorm`, `RoPE`, `Grouped-Query Attention (GQA)` com FlashAttention (`SDPA`), `SwiGLU`, weight tying e inferência com `KV-Cache`. |
+| **Dados** | `src/mnemosine/data/` | Pipeline por documento com deduplicação exata multi-fonte (`SHA-256`), filtro de qualidade, split determinístico por documento, empacotamento com `<|eos|>`, tokenização paralela e leitura `memmap`. |
+| **Pré-treino** | `src/mnemosine/train/` | `AdamW` com weight decay seletivo, *warmup + cosine decay*, `bf16` / fallback automático `fp16 + GradScaler`, `torch.compile`, checkpoints atômicos e logging JSONL. |
+| **Pós-treino** | `src/mnemosine/posttrain/` | **LoRA** em `fp32` com `disable_lora` (referência sem duplicar VRAM), **SFT** com loss masking (`-100`), **DPO** com log-probs fundidos via `F.cross_entropy` e **GRPO** com KL de Schulman ($k_3$). |
+| **RAG & Destilação** | `src/mnemosine/rag/` | Buscador **Okapi BM25** puro em Python, pipeline de RAG com citações de fonte e script de destilação Professor → Aluno (`Qwen2.5-3B` → `Mnemosine 123M`). |
+| **Agentes** | `src/mnemosine/agents/` | Avaliador aritmético seguro via `ast` (`calc`), ferramenta `busca` sobre `BM25Retriever`, dataset com **`<obs>` loss masking** e `ToolAgent` com parada dinâmica em `</tool>` e `KV-Cache`. |
+
+---
+
+## Resultados Reais dos Experimentos
+
+Todos os números e gráficos abaixo foram gerados em execuções reais deste repositório (Google Colab T4 / L4 / A100).
+
+### 1. Tokenizador Byte-Level BPE em Português (16.384 tokens)
+
+Treinado sobre 4M de caracteres de PT-BR (FineWeb-2 PT) e avaliado em 500k caracteres *held-out*:
+
+| Tokenizador | Vocabulário | Tokens na Validação | Compressão (`bytes/token`) | Redução de Sequência | Tempo de Treino |
+|---|---:|---:|---:|---:|---:|
+| `CharTokenizer` | 411 | 500.000 | 1,03 | baseline | 0,04s |
+| `BPETokenizer` | 16.384 | 126.141 | **4,08** | **-74,8%** | **5,72s** |
+
+Exemplo real de segmentação (acentuação preservada sem perda):
+```text
+Texto : Uma noite destas, vindo da cidade para o Engenho Novo, encontrei um amigo.
+Tokens: ['Uma', ' noite', ' destas', ',', ' vindo', ' da', ' cidade', ' para', ' o', ' Eng', 'enho', ' Novo', ',', ' encontrei', ' um', ' amigo', '.']
+```
+
+---
+
+### 2. Pré-treinamento e Leis de Escala (33,5M → 123M → 123M Chinchilla 2,55B)
+
+| Experimento | Parâmetros | Arquitetura | Corpus & Pipeline | Tokens de Treino | Passos | Val Loss (nats) | Perplexity (PPL) | Bits-per-Byte (BPB) |
+|---|---:|---|---|---:|---:|---:|---:|---:|
+| `small-pt-wikipedia` | 33,5M | 8L · 8H (4 KV) · d=512 · ctx=512 | Wikipedia PT (150 MB) | 38,1M | 4.750 | 2,7702 | 15,96 | 1,0159 |
+| `medium-pt-125m` *(subtreinado)* | 122,7M | 16L · 12H (4 KV) · d=768 · ctx=1024 | FineWeb-2 + Wiki (1 GB) | ~262M | 4.000 | 3,4801 | 32,46 | 1,2695 |
+| **`medium-pt-125m-2.5b` (Chinchilla)** | **122,7M** | **16L · 12H (4 KV) · d=768 · ctx=1024** | **FineWeb-2 (8,5 GB) + Wiki (1,5 GB), dedup + filtro + `<\|eos\|>` packing** | **2,55B** *(~20,8 tok/param)* | **9.537** | **2,6304** | **13,88** | **1,0111** |
+
+> **Lição prática de *Scaling Laws*:** o mesmo modelo de 122,7M saltou de **PPL 32,46** (quando subtreinado com ~2 tokens/parâmetro) para **PPL 13,88** e **BPB 1,0111** (com *zero overfitting* entre treino e validação ao longo de 9.537 passos) ao seguir a proporção de Chinchilla (~20 tokens/parâmetro) com deduplicação e `<|eos|>` packing.
+
+<p align="center">
+  <img src="docs/assets/pretrain_33m_wikipedia.png" alt="Curva de pré-treino MnemosineLM 33,5M Wikipedia PT-BR" width="48%" />
+  <img src="docs/assets/pretrain_123m_chinchilla_2p5b.png" alt="Curva de pré-treino MnemosineLM 123M Chinchilla 2,55B tokens" width="48%" />
+</p>
+
+Amostra real do modelo base **123M Chinchilla (2,55B)** (`temp=0.8, top_p=0.9, rep=1.15`):
+> **Prompt:** `A inteligência artificial no Brasil`
+> **Continuação:** *é uma das mais avançadas em inovação e tecnologia. "Nosso maior desafio é entender como se desenvolve o mercado, os processos de negócio e a realidade dos nossos clientes", explica Eduardo Dantas, presidente da AstraZeneca-Brasil. "Mas, para isso, precisamos conhecer muito bem as startups que estão surgindo no Brasil e descobrir qual o momento mais adequado para elas", diz o executivo.*
+
+---
+
+### 3. Pós-treinamento: SFT, DPO, RAG (BM25) e Destilação
+
+- **SFT PT-BR (`scripts/sft_pt.py`)**: fine-tuning em instruções em português (`alpaca-data-pt-br` + `instruct-aira-dataset-v3`) com *loss masking* no prompt do usuário.
+- **DPO (`scripts/dpo_pt.py`)**: alinhamento por preferências com log-probabilidades fundidas (`-F.cross_entropy`), reduzindo drasticamente o pico de VRAM para rodar um modelo de 123M com política + referência até em GPU T4 (14,5 GB).
+- **RAG com Okapi BM25 (`src/mnemosine/rag/`)**: ao acoplar o buscador BM25 a um modelo open-weight (`Qwen2.5-3B-Instruct`), perguntas sobre documentos privados (como a própria arquitetura do Mnemosine) deixam de alucinar e passam a responder com citação exata da fonte (`projeto_mnemosine.txt`, `score=4.79`).
+- **Destilação Professor → Aluno (`scripts/distill_from_teacher.py`)**: geração de `791` pares estruturados de RAG + Chat em PT-BR pelo `Qwen2.5-3B-Instruct` para treinar o `Mnemosine 123M`.
+
+---
+
+### 4. Raciocínio por Reforço Verificável — GRPO / RLVR (estilo DeepSeek-R1)
+
+Implementamos **Group Relative Policy Optimization (GRPO)** do zero em [`src/mnemosine/posttrain/grpo.py`](src/mnemosine/posttrain/grpo.py) com recompensa estritamente verificável (`+1.0` resposta exata, `+0.25` formato `<pensamento>...</pensamento><resposta>...</resposta>`) e penalidade KL de Schulman ($k_3$), sem rede crítica (*value network*).
+
+| Modelo Base | Algoritmo | Acurácia Antes | Acurácia Depois | Formato CoT Estrito | Conclusão Experimental |
+|---|---|---:|---:|---:|---|
+| `Qwen2.5-1.5B-Instruct` | GRPO (50 passos, `G=4`, LoRA) | 55,0% | **100,0%** | 50,0% → **100,0%** | A política já acertava parte dos rollouts no grupo; o GRPO amplificou as trajetórias vencedoras rapidamente. |
+| `Mnemosine 123M` | Cold-Start SFT + GRPO (80 passos, `G=4`) | 16,7% | 12,5% | **100,0%** | Aprendeu 100% do formato CoT, mas errou aritmética mental (`68 - 5 = 24`), evidenciando que RLVR precisa de sinal de acerto na base — motivando o **Tool Calling**. |
+
+<p align="center">
+  <img src="docs/assets/grpo_qwen15b_reward_kl.png" alt="Recompensa verificável GRPO e divergência KL Schulman k3" width="85%" />
+</p>
+
+---
+
+### 5. Agente com Tool Calling Multi-Step no Próprio Mnemosine 123M
+
+Para superar o limite aritmético e factual de um modelo pequeno de 123M treinado do zero, ensinamos o **Mnemosine 123M (Chinchilla 2,55B)** a operar como um agente que pausa a geração ao emitir `</tool>`, executa ferramentas reais em Python (`calc` via AST seguro e `busca` via `BM25Retriever`), recebe `<obs>...</obs>` (mascarado na loss com `-100`) e continua gerando até `<resposta>...</resposta>`.
+
+<p align="center">
+  <img src="docs/assets/tool_sft_123m_obs_masking.png" alt="Curva de Tool-SFT com obs Loss Masking no Mnemosine 123M" width="65%" />
+</p>
+
+#### Comparação Real no Mesmo Modelo de 123M (Antes vs. Depois do Tool Calling)
+
+| Pergunta | Mnemosine 123M (sem ferramentas) | Mnemosine 123M (Agente com Tool Calling) |
+|---|---|---|
+| *Lucas tinha 68 reais e gastou 5 reais. Com quantos reais ficou?* | `24` ❌ | `<tool>calc(68 - 5)</tool>` → `<obs>63</obs>` → **`63`** ✅ |
+| *Qual é a capital do Brasil e em que região ela fica?* | *A capital do Brasil é São Paulo.* ❌ | `<tool>busca(capital Brasil regiao)</tool>` → **`A capital do Brasil é Brasília, localizada no Distrito Federal, na região Centro-Oeste.`** ✅ |
+
+#### Traço Real Multi-Step (2 Chamadas Encadeadas pelo Mnemosine 123M)
+
+```text
+Pergunta : Ana comprou 6 pacotes com 8 cadernos cada e ainda tinha 15 cadernos em casa. Quantos cadernos possui no total?
+Traço    :
+<tool>calc(6 * 8)</tool>
+<obs>48</obs>
+<tool>calc(48 + 15)</tool>
+<obs>63</obs>
+<resposta>63</resposta>
+
+Pergunta : Em cada dia Bruno lê 14 páginas de manhã e 11 páginas à noite. Quantas páginas lê em 5 dias?
+Traço    :
+<tool>calc(14 + 11)</tool>
+<obs>25</obs>
+<tool>calc(25 * 5)</tool>
+<obs>125</obs>
+<resposta>125</resposta>
+
+Pergunta : Qual é o maior planeta do Sistema Solar?
+Traço    :
+<tool>busca(maior planeta Sistema Solar)</tool>
+<obs>[astronomia.txt] O Sistema Solar possui oito planetas: Mercúrio, Vênus, Terra, Marte, Júpiter, Saturno, Urano e Netuno. Júpiter é o maior planeta do Sistema Solar e Mercúrio é o mais próximo do Sol.</obs>
+<resposta>Júpiter é o maior planeta do Sistema Solar.</resposta>
+```
+
+---
+
+## Principais Lições de Engenharia
+
+1. **Dados e proporção de Chinchilla importam mais do que tamanho bruto do modelo:** 123M subtreinado ficou muito atrás de 33,5M bem treinado; ao escalar para 2,55B tokens deduplicados e empacotados com `<|eos|>`, a perplexity caiu de `32,46` para `13,88`.
+2. **Eficiência de VRAM faz a diferença em hardware acessível:** trocar `log_softmax` materializado `(B, T, V)` por `-F.cross_entropy(..., reduction="none")` no DPO e reutilizar o modelo base via `disable_lora` no GRPO eliminou OOM em T4 (14,5 GB).
+3. **RLVR (GRPO) amplifica capacidades existentes:** quando o modelo-base já produz acertos parciais no grupo (`Qwen2.5-1.5B`), o GRPO sobe a acurácia de `55%` para `100%`; quando a base quase nunca acerta (`123M` em conta mental), o gradiente relativo do grupo tende a zero.
+4. **Tool Calling + `<obs>` Loss Masking muda o jogo para modelos pequenos:** em vez de memorizar fatos e aritmética dentro de 123M parâmetros, o modelo aprende a agir como controlador determinístico de ferramentas externas (`calc` + `BM25`), alcançando `6/6` em problemas de 1 passo, 2 passos encadeados e consulta factual.
+
+---
 
 ## Estrutura do Repositório
 
 ```text
 mnemosine/
-├── pyproject.toml           # Dependências e configuração de build/lint/test
-├── configs/                 # Configurações YAML de experimentos (CPU e GPU)
-├── data/                    # Organização de datasets PT-BR (dados brutos ignorados no git)
+├── pyproject.toml                       # Dependências (core + extra opcional [hf]), pytest e ruff
+├── .github/workflows/testes.yml         # CI com Ruff + Pytest (PyTorch CPU)
+├── configs/                             # Presets YAML: tiny (CPU), small (33M), medium (123M e 2,5B Chinchilla)
+├── docs/assets/                         # Gráficos reais dos experimentos
 ├── src/mnemosine/
-│   ├── autograd/            # Fase 0.5: Backpropagation na mão (NumPy)
-│   ├── tokenizer/           # Fase 1: CharTokenizer e BPETokenizer
-│   ├── model/               # Fase 2: Blocos Transformer e KV-Cache
-│   ├── data/                # Fase 3: Datasets com memmap e DataLoader
-│   ├── train/               # Fase 3: Loop de pré-treinamento e schedulers
-│   ├── posttrain/           # Fase 4: SFT, LoRA e DPO
-│   ├── eval/                # Fase 5: Métricas e geração de texto
-│   └── utils.py             # Seeds, detecção de device, config e logging
-├── scripts/                 # Scripts CLI para treino, tokenização e inferência
-├── notebooks/               # Cadernos exploratórios e visualizações
-└── tests/                   # Testes unitários (pytest)
+│   ├── autograd/                        # Fase 0.5: Autograd escalar e camadas matriciais em NumPy
+│   ├── tokenizer/                       # Fase 1: CharTokenizer e Byte-Level BPETokenizer (max-heap)
+│   ├── model/                           # Fase 2: RMSNorm, RoPE, GQA/SDPA, SwiGLU, KV-Cache
+│   ├── data/                            # Fase 3: Dataset memmap + pipeline documental (dedup/filtro/packing)
+│   ├── train/                           # Fase 3: AdamW seletivo, cosine warmup, AMP, checkpoints atômicos
+│   ├── posttrain/                       # Fase 4: LoRA, SFT, DPO, tarefas verificáveis PT-BR e GRPO
+│   ├── eval/                            # Fase 5: Perplexity, Bits-per-Byte, FLOPs e amostragem
+│   ├── rag/                             # Okapi BM25 e pipeline RAG com citações
+│   ├── agents/                          # ToolRegistry, calc AST, busca BM25, <obs> masking e ToolAgent
+│   └── utils.py                         # Seeds, device auto-detect, YAML e logging
+├── scripts/                             # CLIs completos (pretrain, sft, dpo, grpo, distill, rag, tool agent)
+├── notebooks/                           # 8 notebooks prontos para Google Colab (T4 / L4 / A100)
+└── tests/                               # Suíte de testes automatizados (pytest)
 ```
 
-## Como Rodar
+---
 
-Instalar dependências com `uv`:
+## Notebooks Prontos no Google Colab
+
+| Notebook | Objetivo | GPU Recomendada |
+|---|---|---|
+| [`colab_train_pt.ipynb`](notebooks/colab_train_pt.ipynb) | Pré-treino rápido (~1M parâmetros) em Machado de Assis | T4 (gratuito) |
+| [`colab_train_33m_a100.ipynb`](notebooks/colab_train_33m_a100.ipynb) | Pré-treino 33,5M na Wikipedia PT + SFT + Chat | A100 / L4 |
+| [`colab_train_125m_a100.ipynb`](notebooks/colab_train_125m_a100.ipynb) | Pré-treino 123M em FineWeb-2 + Wikipedia PT (1 GB) + SFT 30k | A100 / L4 |
+| [`colab_train_125m_2p5b_chinchilla.ipynb`](notebooks/colab_train_125m_2p5b_chinchilla.ipynb) | **Receita Chinchilla 2,55B tokens** (dedup + filtro + `<\|eos\|>` packing + auto-shutdown) | A100 |
+| [`colab_dpo_rag_125m.ipynb`](notebooks/colab_dpo_rag_125m.ipynb) | DPO + Context-Grounded SFT (`SQuAD-PT`) + RAG BM25 no 123M | T4 / L4 |
+| [`colab_qwen_rag_distill.ipynb`](notebooks/colab_qwen_rag_distill.ipynb) | RAG BM25 com `Qwen2.5-3B-Instruct` + Destilação Professor → Aluno (`Mnemosine 123M`) | T4 / L4 |
+| [`colab_grpo_reasoning.ipynb`](notebooks/colab_grpo_reasoning.ipynb) | RLVR / **GRPO (estilo DeepSeek-R1)** do zero em PT-BR (`Qwen2.5-1.5B` e `Mnemosine 123M`) | T4 / L4 |
+| [`colab_tool_calling_agent.ipynb`](notebooks/colab_tool_calling_agent.ipynb) | **Tool Calling & Agente Multi-Step** (`calc` AST + `busca` BM25 + `<obs>` loss masking) no 123M | T4 / L4 |
+
+---
+
+## Como Rodar Localmente
+
+### Instalação
 
 ```bash
+# Dependências principais (PyTorch, NumPy, PyYAML, tqdm)
 uv sync
-```
 
-Os scripts que baixam datasets do Hugging Face ou usam modelos open-weight (`datasets`, `transformers`, `accelerate`) ficam num extra opcional, com as versões fixadas no `pyproject.toml`:
-
-```bash
+# Extra opcional para scripts com Hugging Face (datasets, transformers, accelerate)
 uv sync --extra hf
 ```
 
-Executar os testes:
+### Validação (Testes e Lint)
 
 ```bash
 uv run pytest
-```
-
-Verificar formatação/lint com Ruff:
-
-```bash
 uv run ruff check .
 ```
 
-## Fluxo Completo (Local ou Google Colab)
+### Fluxo Completo em CPU (Teste Rápido)
 
 ```bash
 # 1. Baixar corpus PT-BR (Machado de Assis), treinar BPE e gerar binários memmap
@@ -67,23 +224,14 @@ uv run python scripts/download_pt_corpus.py
 uv run python scripts/train_tokenizer.py --vocab-size 2048
 uv run python scripts/prepare_data.py --tokenizer runs/tokenizers/bpe_pt_2048.json
 
-# 2. Pré-treinar o modelo (CPU ou GPU)
+# 2. Pré-treinar modelo tiny em CPU
 uv run python scripts/pretrain.py --config configs/tiny_pt_cpu.yaml
 
 # 3. Avaliar Perplexity / Bits-per-Byte e gerar texto
 uv run python scripts/evaluate.py --checkpoint runs/tiny-pt-cpu/best.pt
 uv run python scripts/generate.py --checkpoint runs/tiny-pt-cpu/best.pt --prompt "Uma noite destas,"
 
-# 4. Pós-treinamento (LoRA -> SFT -> Merge -> DPO)
+# 4. Demonstrações locais de Autograd e Pós-treinamento (LoRA -> SFT -> Merge -> DPO)
+uv run python scripts/demo_autograd.py
 uv run python scripts/demo_posttrain.py
 ```
-
-Para treinar em GPU no **Google Colab**:
-- Teste rápido (1M parâmetros, Machado de Assis): [notebooks/colab_train_pt.ipynb](notebooks/colab_train_pt.ipynb)
-- Treino médio na **A100** (33,5M parâmetros, Wikipedia PT + SFT): [notebooks/colab_train_33m_a100.ipynb](notebooks/colab_train_33m_a100.ipynb)
-- Treino em escala na **A100/L4** (~123M parâmetros, 1 GB FineWeb-2 + Wikipedia PT + SFT 30k): [notebooks/colab_train_125m_a100.ipynb](notebooks/colab_train_125m_a100.ipynb)
-- **Receita Chinchilla 2,5B tokens** (~123M, dedup multi-fonte + filtro + packing `<|eos|>`): [notebooks/colab_train_125m_2p5b_chinchilla.ipynb](notebooks/colab_train_125m_2p5b_chinchilla.ipynb)
-- Alinhamento **DPO + Context-Grounded SFT + RAG (BM25)** sobre o 123M (roda até em T4/L4): [notebooks/colab_dpo_rag_125m.ipynb](notebooks/colab_dpo_rag_125m.ipynb)
-- **Open-Weight (`Qwen2.5-3B`) + RAG BM25 + Destilação Professor → Aluno (`Mnemosine 123M`)**: [notebooks/colab_qwen_rag_distill.ipynb](notebooks/colab_qwen_rag_distill.ipynb)
-- **GRPO / RLVR (estilo DeepSeek-R1) do zero** em PT-BR (`Qwen2.5-1.5B` + `Mnemosine 123M`): [notebooks/colab_grpo_reasoning.ipynb](notebooks/colab_grpo_reasoning.ipynb)
-- **Tool Calling & Agente do zero (`calc` AST + `busca` BM25 + `<obs>` loss masking)**: [notebooks/colab_tool_calling_agent.ipynb](notebooks/colab_tool_calling_agent.ipynb)
