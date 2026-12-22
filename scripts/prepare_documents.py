@@ -47,6 +47,28 @@ def iter_jsonl_documents(path: Path, text_field: str) -> Iterator[str]:
                 yield text
 
 
+def iter_text_documents(path: Path) -> Iterator[str]:
+    """Lê .txt no formato do download_large_pt_corpus.py (docs separados por <|eos|>)."""
+    buffer = ""
+    sep = "\n\n<|eos|>\n\n"
+    with path.open(encoding="utf-8") as fin:
+        while chunk := fin.read(1024 * 1024):
+            buffer += chunk
+            while sep in buffer:
+                doc, buffer = buffer.split(sep, 1)
+                if doc.strip():
+                    yield doc
+    if buffer.strip():
+        yield buffer
+
+
+def iter_documents(path: Path, text_field: str) -> Iterator[str]:
+    if path.suffix == ".jsonl":
+        yield from iter_jsonl_documents(path, text_field)
+    else:
+        yield from iter_text_documents(path)
+
+
 def parse_source(spec: str) -> tuple[str, Path]:
     name, sep, raw_path = spec.partition("=")
     if not sep:
@@ -63,7 +85,7 @@ def main() -> None:
         "--input",
         action="append",
         required=True,
-        help="Fonte no formato nome=caminho.jsonl (repetível para misturar fontes).",
+        help="Fonte nome=caminho (.jsonl ou .txt com <|eos|> entre docs); repetível.",
     )
     parser.add_argument(
         "--tokenizer",
@@ -88,7 +110,7 @@ def main() -> None:
         name, path = parse_source(spec)
         print(f"Processando fonte {name!r}: {path}")
         stats = prepare_document_dataset(
-            iter_jsonl_documents(path, args.text_field),
+            iter_documents(path, args.text_field),
             tokenizer,
             args.train_out,
             args.val_out,
