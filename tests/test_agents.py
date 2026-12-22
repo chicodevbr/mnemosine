@@ -138,3 +138,14 @@ def test_tool_agent_executes_multistep_loop_with_injected_obs() -> None:
     assert res.steps[0].observation == "63"
     assert "<obs>63</obs>" in observed_contexts[1]
     assert res.final_answer == "63"
+
+
+def test_safe_calc_overflow_and_nan_return_error_instead_of_raising() -> None:
+    assert safe_calc("1e308 * 10").startswith("Erro:")
+    assert safe_calc("-1e308 * 10").startswith("Erro:")
+    assert safe_calc("1e308 * 10 - 1e308 * 10").startswith("Erro:")
+
+
+def test_registry_calc_overflow_keeps_agent_loop_alive() -> None:
+    registry = ToolRegistry([make_calc_tool()])
+    assert registry.execute("calc", "1e308 * 10").startswith("Erro:")

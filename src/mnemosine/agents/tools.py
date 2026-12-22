@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import operator
 import re
 from collections.abc import Callable
@@ -70,6 +71,11 @@ def safe_calc(expression: str) -> str:
         return "Erro: divisão por zero"
     except Exception:
         return "Erro: expressão inválida"
+
+    # Contas que estouram o float (ex.: 1e308 * 10) viram inf ou nan; sem esta checagem,
+    # o `round()` abaixo levanta OverflowError/ValueError e derruba o loop do agente.
+    if not math.isfinite(value):
+        return "Erro: resultado fora do intervalo numérico"
 
     if abs(value - round(value)) < 1e-9:
         return str(int(round(value)))
