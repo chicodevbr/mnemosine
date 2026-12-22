@@ -86,3 +86,4 @@ Para treinar em GPU no **Google Colab**:
 - Alinhamento **DPO + Context-Grounded SFT + RAG (BM25)** sobre o 123M (roda até em T4/L4): [notebooks/colab_dpo_rag_125m.ipynb](notebooks/colab_dpo_rag_125m.ipynb)
 - **Open-Weight (`Qwen2.5-3B`) + RAG BM25 + Destilação Professor → Aluno (`Mnemosine 123M`)**: [notebooks/colab_qwen_rag_distill.ipynb](notebooks/colab_qwen_rag_distill.ipynb)
 - **GRPO / RLVR (estilo DeepSeek-R1) do zero** em PT-BR (`Qwen2.5-1.5B` + `Mnemosine 123M`): [notebooks/colab_grpo_reasoning.ipynb](notebooks/colab_grpo_reasoning.ipynb)
+- **Tool Calling & Agente do zero (`calc` AST + `busca` BM25 + `<obs>` loss masking)**: [notebooks/colab_tool_calling_agent.ipynb](notebooks/colab_tool_calling_agent.ipynb)
