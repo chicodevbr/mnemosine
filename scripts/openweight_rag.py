@@ -5,7 +5,7 @@ em `src/mnemosine/rag/`, trocando apenas o motor de geração por um modelo aber
 pré-treinado em trilhões de tokens (Apache 2.0, sem necessidade de HF_TOKEN).
 
 Requisito extra:
-    pip install transformers accelerate
+    uv sync --extra hf   (ou pip install -e ".[hf]")
 
 Uso:
     python scripts/openweight_rag.py \
@@ -133,7 +133,8 @@ def main() -> None:
         from transformers import AutoModelForCausalLM, AutoTokenizer
     except ImportError as exc:
         raise SystemExit(
-            "Instale `transformers` e `accelerate`: pip install transformers accelerate"
+            "Instale `transformers` e `accelerate`: "
+            "uv sync --extra hf (ou pip install -e \".[hf]\")"
         ) from exc
 
     seed_everything(args.seed)
@@ -146,7 +147,7 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(
         args.model,
-        torch_dtype=dtype,
+        dtype=dtype,
         device_map="auto" if torch.cuda.is_available() else None,
     )
     model.eval()

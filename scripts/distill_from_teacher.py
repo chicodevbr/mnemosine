@@ -156,7 +156,7 @@ def main() -> None:
     except ImportError as exc:
         raise SystemExit(
             "Instale `transformers`, `accelerate` e `datasets`: "
-            "pip install transformers accelerate datasets"
+            "uv sync --extra hf (ou pip install -e \".[hf]\")"
         ) from exc
 
     seed_everything(args.seed)
@@ -173,7 +173,7 @@ def main() -> None:
 
     model = AutoModelForCausalLM.from_pretrained(
         args.teacher,
-        torch_dtype=dtype,
+        dtype=dtype,
         device_map="auto" if torch.cuda.is_available() else None,
     )
     model.eval()

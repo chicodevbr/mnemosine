@@ -41,6 +41,12 @@ Instalar dependências com `uv`:
 uv sync
 ```
 
+Os scripts que baixam datasets do Hugging Face ou usam modelos open-weight (`datasets`, `transformers`, `accelerate`) ficam num extra opcional, com as versões fixadas no `pyproject.toml`:
+
+```bash
+uv sync --extra hf
+```
+
 Executar os testes:
 
 ```bash
