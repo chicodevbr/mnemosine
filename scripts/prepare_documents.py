@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -99,6 +100,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--min-chars", type=int, default=200)
     parser.add_argument("--min-alpha-ratio", type=float, default=0.6)
+    parser.add_argument("--workers", type=int, default=os.cpu_count() or 1,
+                        help="Processos para codificação BPE em paralelo.")
     args = parser.parse_args()
 
     tokenizer = load_any_tokenizer(args.tokenizer)
@@ -120,6 +123,7 @@ def main() -> None:
             min_alpha_ratio=args.min_alpha_ratio,
             source_name=name,
             stats=stats,
+            n_workers=args.workers,
         )
 
     assert stats is not None

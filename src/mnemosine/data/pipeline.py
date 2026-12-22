@@ -16,6 +16,7 @@ fatia treino/val por caractere):
 from __future__ import annotations
 
 import hashlib
+import multiprocessing as mp
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -132,6 +133,27 @@ def iter_unique_quality_documents(
         yield text.strip(), doc_hash
 
 
+_WORKER_TOKENIZER: Tokenizer | None = None
+_WORKER_EOS_ID: int | None = None
+
+
+def _encode_document(text: str) -> list[int]:
+    """Codifica um documento (+ EOS) no processo worker (fork herda o tokenizador)."""
+    assert _WORKER_TOKENIZER is not None and _WORKER_EOS_ID is not None
+    return [*_WORKER_TOKENIZER.encode(text), _WORKER_EOS_ID]
+
+
+def _batched(items: Iterator[tuple[str, str]], size: int) -> Iterator[list[tuple[str, str]]]:
+    batch: list[tuple[str, str]] = []
+    for item in items:
+        batch.append(item)
+        if len(batch) >= size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
 def prepare_document_dataset(
     documents: Iterable[str],
     tokenizer: Tokenizer,
@@ -143,6 +165,7 @@ def prepare_document_dataset(
     min_alpha_ratio: float = 0.6,
     source_name: str | None = None,
     stats: PipelineStats | None = None,
+    n_workers: int = 1,
 ) -> PipelineStats:
     """Tokeniza documentos com EOS ao final e grava `train.bin`/`val.bin`.
 
@@ -153,6 +176,9 @@ def prepare_document_dataset(
       grande, validação não precisa de 5-10% dos dados).
     - Passe um `stats` existente para acumular várias fontes na mesma
       receita (os arquivos são abertos em append nesse caso).
+    - `n_workers > 1` paraleliza a codificação BPE entre processos
+      (fork; em plataformas sem fork, cai para sequencial). Dedup, filtro
+      e split continuam sequenciais e determinísticos, na mesma ordem.
     """
     eos_id = tokenizer.special_tokens.get("<|eos|>")
     if eos_id is None:
@@ -170,11 +196,13 @@ def prepare_document_dataset(
     mode = "ab" if append else "wb"
 
     kept_before = stats.documents_kept
-    with train_path.open(mode) as f_train, val_path.open(mode) as f_val:
-        for text, doc_hash in iter_unique_quality_documents(
-            documents, stats, min_chars=min_chars, min_alpha_ratio=min_alpha_ratio
-        ):
-            ids = np.asarray([*tokenizer.encode(text), eos_id], dtype=dtype)
+    unique_docs = iter_unique_quality_documents(
+        documents, stats, min_chars=min_chars, min_alpha_ratio=min_alpha_ratio
+    )
+
+    def write_encoded(encoded: Iterable[tuple[str, list[int]]], f_train, f_val) -> None:  # noqa: ANN001
+        for doc_hash, raw_ids in encoded:
+            ids = np.asarray(raw_ids, dtype=dtype)
             if is_validation_document(doc_hash, val_fraction, seed=seed):
                 ids.tofile(f_val)
                 stats.val_documents += 1
@@ -183,6 +211,25 @@ def prepare_document_dataset(
                 ids.tofile(f_train)
                 stats.train_documents += 1
                 stats.train_tokens += int(ids.size)
+
+    with train_path.open(mode) as f_train, val_path.open(mode) as f_val:
+        if n_workers > 1 and "fork" in mp.get_all_start_methods():
+            global _WORKER_TOKENIZER, _WORKER_EOS_ID
+            _WORKER_TOKENIZER = tokenizer
+            _WORKER_EOS_ID = eos_id
+            ctx = mp.get_context("fork")
+            with ctx.Pool(processes=n_workers) as pool:
+                for batch in _batched(unique_docs, size=256):
+                    texts = [text for text, _ in batch]
+                    hashes = [doc_hash for _, doc_hash in batch]
+                    encoded = pool.imap(_encode_document, texts, chunksize=16)
+                    write_encoded(zip(hashes, encoded, strict=True), f_train, f_val)
+        else:
+            write_encoded(
+                ((h, [*tokenizer.encode(t), eos_id]) for t, h in unique_docs),
+                f_train,
+                f_val,
+            )
 
     if source_name is not None:
         stats.sources[source_name] = stats.sources.get(source_name, 0) + (

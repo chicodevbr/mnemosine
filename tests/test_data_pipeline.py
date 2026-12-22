@@ -88,3 +88,19 @@ def test_prepare_document_dataset_accumulates_sources(tmp_path: Path) -> None:
         val_bin, dtype=np.uint16
     ).size
     assert stats.train_tokens + stats.val_tokens == int(total)
+
+
+def test_prepare_document_dataset_parallel_matches_sequential(tmp_path: Path) -> None:
+    tok = _tokenizer()
+    docs = [DOC_A, DOC_B]
+    seq_train, seq_val = tmp_path / "seq_train.bin", tmp_path / "seq_val.bin"
+    par_train, par_val = tmp_path / "par_train.bin", tmp_path / "par_val.bin"
+
+    prepare_document_dataset(docs, tok, seq_train, seq_val, val_fraction=0.5, min_chars=100)
+    stats = prepare_document_dataset(
+        docs, tok, par_train, par_val, val_fraction=0.5, min_chars=100, n_workers=2
+    )
+
+    assert stats.documents_kept == 2
+    assert par_train.read_bytes() == seq_train.read_bytes()
+    assert par_val.read_bytes() == seq_val.read_bytes()
