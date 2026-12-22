@@ -35,6 +35,7 @@ def test_get_device_explicit_and_auto() -> None:
         "small_pt_gpu.yaml",
         "medium_pt_a100.yaml",
         "medium_pt_a100_2p5b.yaml",
+        "large_pt_a100_350m.yaml",
     ],
 )
 def test_load_repo_configs(config_name: str) -> None:

@@ -13,9 +13,11 @@ import argparse
 import json
 from pathlib import Path
 
+from mnemosine.data import TokenMemmapDataset, choose_token_dtype
 from mnemosine.eval import (
     compare_decoding_strategies,
     estimate_train_flops_per_token,
+    evaluate_memmap_perplexity,
     evaluate_text,
 )
 from mnemosine.tokenizer import BPETokenizer, CharTokenizer, Tokenizer
@@ -39,6 +41,12 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, default=Path("runs/tokenizers/bpe_pt_2048.json"))
     parser.add_argument("--text", type=Path, default=Path("data/raw/machado_pt.txt"))
     parser.add_argument(
+        "--val-bin",
+        type=Path,
+        default=None,
+        help="Avalia no val.bin do pipeline (documentos fora do treino); ignora --text.",
+    )
+    parser.add_argument(
         "--val-fraction",
         type=float,
         default=0.1,
@@ -56,20 +64,29 @@ def main() -> None:
     tokenizer = load_any_tokenizer(args.tokenizer)
     model, payload = load_checkpoint(args.checkpoint, device=device)
 
-    full_text = args.text.read_text(encoding="utf-8")
-    split_idx = int(len(full_text) * (1.0 - args.val_fraction))
-    eval_slice = full_text[split_idx : split_idx + args.max_chars]
-
-    report = evaluate_text(model, tokenizer, eval_slice, device=device)
+    if args.val_bin is not None:
+        dataset = TokenMemmapDataset(
+            bin_path=args.val_bin,
+            context_length=model.config.context_length,
+            dtype=choose_token_dtype(model.config.vocab_size),
+        )
+        report = evaluate_memmap_perplexity(model, dataset, max_blocks=200, device=device)
+    else:
+        full_text = args.text.read_text(encoding="utf-8")
+        split_idx = int(len(full_text) * (1.0 - args.val_fraction))
+        eval_slice = full_text[split_idx : split_idx + args.max_chars]
+        report = evaluate_text(model, tokenizer, eval_slice, device=device)
     flops_tok = estimate_train_flops_per_token(model.config)
 
     print(f"=== Avaliação ({args.checkpoint} | step={payload['step']}) ===")
     print(f"Parâmetros        : {model.count_parameters():,}")
     print(f"FLOPs/token treino: {flops_tok / 1e6:.2f} MFLOPs")
-    print(f"Tokens avaliados  : {report.num_tokens:,} ({report.num_bytes:,} bytes)")
+    bytes_info = f" ({report.num_bytes:,} bytes)" if report.num_bytes else ""
+    print(f"Tokens avaliados  : {report.num_tokens:,}{bytes_info}")
     print(f"Mean Loss (nats)  : {report.mean_loss:.4f}")
     print(f"Perplexity (PPL)  : {report.perplexity:.2f}")
-    print(f"Bits-per-Byte     : {report.bits_per_byte:.4f} bits/byte")
+    if report.bits_per_byte is not None:
+        print(f"Bits-per-Byte     : {report.bits_per_byte:.4f} bits/byte")
 
     print(f"\n=== Comparação de decodificação (prompt={args.prompt!r}) ===")
     samples = compare_decoding_strategies(

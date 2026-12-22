@@ -179,6 +179,7 @@ def test_overfit_single_batch_sanity() -> None:
         "small_pt_gpu.yaml",
         "medium_pt_a100.yaml",
         "medium_pt_a100_2p5b.yaml",
+        "large_pt_a100_350m.yaml",
     ],
 )
 def test_repo_yaml_configs_instantiate_model(config_name: str) -> None:
