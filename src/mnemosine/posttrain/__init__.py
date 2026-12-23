@@ -7,6 +7,12 @@ from mnemosine.posttrain.dpo import (
     run_dpo,
     sequence_logprobs,
 )
+from mnemosine.posttrain.feedback import (
+    build_flywheel_dataset,
+    load_feedback_examples,
+    parse_feedback_record,
+    write_sft_jsonl,
+)
 from mnemosine.posttrain.grpo import (
     GRPOConfig,
     compute_group_advantages,
@@ -21,6 +27,12 @@ from mnemosine.posttrain.lora import (
     disable_lora,
     lora_parameter_summary,
     merge_lora,
+)
+from mnemosine.posttrain.mixture import (
+    dedupe_examples,
+    make_abstention_examples,
+    normalize_for_dedup,
+    quality_filter,
 )
 from mnemosine.posttrain.rl_tasks import (
     COT_SYSTEM_INSTRUCTION,
@@ -72,4 +84,12 @@ __all__ = [
     "token_logprobs",
     "grpo_loss",
     "run_grpo",
+    "dedupe_examples",
+    "make_abstention_examples",
+    "normalize_for_dedup",
+    "quality_filter",
+    "build_flywheel_dataset",
+    "load_feedback_examples",
+    "parse_feedback_record",
+    "write_sft_jsonl",
 ]

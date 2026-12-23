@@ -8,6 +8,14 @@ from mnemosine.eval.metrics import (
     evaluate_text,
 )
 from mnemosine.eval.sampling import DEFAULT_STRATEGIES, compare_decoding_strategies
+from mnemosine.eval.suite import (
+    EvalPrompt,
+    filter_prompts,
+    load_eval_prompts,
+    render_markdown_report,
+    summarize_results,
+    text_metrics,
+)
 
 __all__ = [
     "EvalReport",
@@ -17,4 +25,10 @@ __all__ = [
     "evaluate_text",
     "DEFAULT_STRATEGIES",
     "compare_decoding_strategies",
+    "EvalPrompt",
+    "filter_prompts",
+    "load_eval_prompts",
+    "render_markdown_report",
+    "summarize_results",
+    "text_metrics",
 ]
