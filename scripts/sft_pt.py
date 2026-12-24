@@ -3,14 +3,18 @@
 Transforma um modelo base (`best.pt`) em um assistente de perguntas e respostas
 usando datasets abertos de instrução em PT-BR do Hugging Face (ou um arquivo JSONL local).
 
-Uso (no Google Colab ou local):
+Uso (receita do 332M; ver configs/sft_350m.yaml e docs/posttrain-350m.md):
     python -u scripts/sft_pt.py \
-        --checkpoint /content/drive/MyDrive/mnemosine_runs/small-pt-wikipedia/best.pt \
-        --tokenizer runs/tokenizers/bpe_pt_16384.json \
-        --output-dir /content/drive/MyDrive/mnemosine_runs/small-pt-wikipedia \
-        --source alpaca \
-        --max-examples 15000 \
-        --epochs 3 \
+        --checkpoint /content/drive/MyDrive/mnemosine_runs/large-pt-350m-6.65b/best.pt \
+        --tokenizer /content/drive/MyDrive/mnemosine_runs/large-pt-350m-6.65b/tokenizer.json \
+        --output-dir /content/drive/MyDrive/mnemosine_runs/large-pt-350m-6.65b/sft-v1 \
+        --source canarim aira alpaca \
+        --source-cap canarim=12000 --source-cap aira=10000 --source-cap alpaca=8000 \
+        --max-examples 30000 \
+        --epochs 2 --evals-per-epoch 2 \
+        --abstention-examples 40 \
+        --batch-size 8 --grad-accum-steps 4 \
+        --learning-rate 5e-5 \
         --dtype bfloat16
 """
 
@@ -30,6 +34,9 @@ from mnemosine.posttrain import (
     apply_lora,
     format_chat_prompt,
     lora_parameter_summary,
+    make_abstention_examples,
+    normalize_for_dedup,
+    quality_filter,
     run_sft,
 )
 from mnemosine.rag import build_rag_prompt
@@ -131,6 +138,23 @@ def parse_instruction_row(row: dict[str, Any]) -> SFTExample | None:
     return None
 
 
+def parse_source_caps(raw_caps: list[str] | None) -> dict[str, int]:
+    """'canarim=12000' -> {'canarim': 12000}. Controla a mistura entre fontes."""
+    caps: dict[str, int] = {}
+    for item in raw_caps or []:
+        if "=" not in item:
+            raise SystemExit(f"--source-cap espera fonte=quantidade, recebi: {item!r}")
+        source, _, value = item.partition("=")
+        source = source.strip()
+        if source not in SFT_SOURCES:
+            raise SystemExit(
+                f"Fonte desconhecida em --source-cap: {source!r} "
+                f"(use {sorted(SFT_SOURCES)})"
+            )
+        caps[source] = int(value)
+    return caps
+
+
 def load_sft_examples(
     sources: list[str],
     jsonl_path: Path | None,
@@ -138,17 +162,25 @@ def load_sft_examples(
     max_tokens: int,
     max_examples: int,
     seed: int,
+    source_caps: dict[str, int] | None = None,
 ) -> list[SFTExample]:
-    """Carrega e filtra exemplos que cabem integralmente em `max_tokens` (incluindo <|eos|>)."""
-    raw_examples: list[SFTExample] = []
+    """Carrega a mistura SFT com dedup entre fontes, filtro e teto por fonte.
+
+    A ordem de ``sources`` é a prioridade no dedup: se o mesmo prompt aparece
+    em duas fontes, fica a versão da primeira. Sem teto por fonte, a maior
+    fonte domina a mistura proporcionalmente ao tamanho dela.
+    """
+    groups: list[tuple[str, list[SFTExample]]] = []
 
     if jsonl_path is not None:
+        jsonl_examples: list[SFTExample] = []
         for line in jsonl_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             ex = parse_instruction_row(json.loads(line))
             if ex is not None:
-                raw_examples.append(ex)
+                jsonl_examples.append(ex)
+        groups.append(("jsonl", jsonl_examples))
     else:
         try:
             from datasets import load_dataset
@@ -169,34 +201,55 @@ def load_sft_examples(
             else:
                 ds = load_dataset(str(spec["repo"]), split=str(spec["split"]))
 
-            count_src = 0
+            source_examples: list[SFTExample] = []
             for row in ds:
                 ex = parse_instruction_row(dict(row))
                 if ex is not None:
-                    raw_examples.append(ex)
-                    count_src += 1
-            print(f"  -> {count_src:,} pares carregados de '{source}'.", flush=True)
+                    source_examples.append(ex)
+            print(f"  -> {len(source_examples):,} pares carregados de '{source}'.", flush=True)
+            groups.append((source, source_examples))
 
+    caps = source_caps or {}
     rng = random.Random(seed)
-    rng.shuffle(raw_examples)
+    seen_prompts: set[str] = set()
+    selected: list[SFTExample] = []
+    total_read = 0
 
-    # Filtra exemplos que cabem inteiros em context_length para o modelo sempre ver <|eos|>
-    filtered: list[SFTExample] = []
-    for ex in raw_examples:
-        prompt_ids = tokenizer.encode(format_chat_prompt(ex.prompt))
-        resp_ids = tokenizer.encode(ex.response)
-        total_len = len(prompt_ids) + len(resp_ids) + 1
-        if 1 <= len(resp_ids) and total_len <= max_tokens:
-            filtered.append(ex)
-            if len(filtered) >= max_examples:
+    for source, examples in groups:
+        total_read += len(examples)
+        rng.shuffle(examples)
+        examples, quality_stats = quality_filter(examples)
+        cap = caps.get(source, max_examples)
+        kept_source = 0
+        dropped_dup = 0
+        for ex in examples:
+            if kept_source >= cap or len(selected) >= max_examples:
                 break
+            key = normalize_for_dedup(ex.prompt)
+            if not key or key in seen_prompts:
+                dropped_dup += 1
+                continue
+            seen_prompts.add(key)
+            # Só exemplos que cabem inteiros em context_length: o modelo
+            # sempre vê a resposta completa terminando em <|eos|>.
+            prompt_ids = tokenizer.encode(format_chat_prompt(ex.prompt))
+            resp_ids = tokenizer.encode(ex.response)
+            if 1 <= len(resp_ids) and len(prompt_ids) + len(resp_ids) + 1 <= max_tokens:
+                selected.append(ex)
+                kept_source += 1
+        print(
+            f"  [{source}] mantidos={kept_source:,} | duplicados={dropped_dup:,} | "
+            f"qualidade={quality_stats}",
+            flush=True,
+        )
 
+    rng.shuffle(selected)
     print(
-        f"Exemplos SFT válidos (<= {max_tokens} tokens): {len(filtered):,} "
-        f"(de {len(raw_examples):,} lidos).",
+        f"Exemplos SFT válidos (<= {max_tokens} tokens): {len(selected):,} "
+        f"(de {total_read:,} lidos).",
         flush=True,
     )
-    return filtered
+    return selected
 
 
 def main() -> None:
@@ -212,8 +265,26 @@ def main() -> None:
         help="Uma ou mais fontes SFT PT-BR (ex.: --source alpaca aira).",
     )
     parser.add_argument("--jsonl", type=Path, default=None, help="Dataset JSONL local opcional.")
+    parser.add_argument(
+        "--source-cap",
+        action="append",
+        default=None,
+        help="Teto por fonte, ex.: --source-cap canarim=12000 (repita por fonte).",
+    )
     parser.add_argument("--max-examples", type=int, default=15000)
     parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument(
+        "--evals-per-epoch",
+        type=int,
+        default=1,
+        help="Avaliações de validação por época (2 = também no meio da época).",
+    )
+    parser.add_argument(
+        "--abstention-examples",
+        type=int,
+        default=0,
+        help="Exemplos sintéticos de 'não sei' adicionados só ao treino.",
+    )
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--grad-accum-steps", type=int, default=2)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
@@ -257,6 +328,7 @@ def main() -> None:
         max_tokens=model.config.context_length,
         max_examples=args.max_examples,
         seed=args.seed,
+        source_caps=parse_source_caps(args.source_cap),
     )
     if len(examples) < 20:
         raise RuntimeError(f"Poucos exemplos SFT válidos encontrados ({len(examples)}).")
@@ -264,8 +336,17 @@ def main() -> None:
     val_size = max(10, int(len(examples) * 0.05))
     val_examples = examples[:val_size]
     train_examples = examples[val_size:]
+    if args.abstention_examples > 0:
+        # Abstenção só no treino: a validação continua medindo a mistura real,
+        # e o comportamento é conferido na suíte fixa (categoria abstencao).
+        train_examples = train_examples + make_abstention_examples(
+            args.abstention_examples, seed=args.seed
+        )
+        random.Random(args.seed).shuffle(train_examples)
     print(
-        f"Split SFT: treino={len(train_examples):,} | validação={len(val_examples):,}",
+        f"Split SFT: treino={len(train_examples):,} "
+        f"(incl. {args.abstention_examples} de abstenção) | "
+        f"validação={len(val_examples):,}",
         flush=True,
     )
 
@@ -279,6 +360,7 @@ def main() -> None:
         dtype=args.dtype,
         checkpoint_dir=str(args.output_dir),
         log_interval=50,
+        evals_per_epoch=args.evals_per_epoch,
     )
 
     run_sft(

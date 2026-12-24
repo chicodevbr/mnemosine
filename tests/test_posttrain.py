@@ -208,3 +208,41 @@ def test_dpo_identity_and_alignment_improves_margin(tmp_path: Path) -> None:
     assert (dpo_dir / "dpo_best.pt").exists()
     assert (dpo_dir / "dpo_metrics.jsonl").exists()
     assert torch.equal(ref.tok_emb.weight, ref_weight_before)
+
+
+def test_sft_evals_per_epoch_logs_mid_epoch(tmp_path: Path) -> None:
+    import json
+
+    seed_everything(11)
+    model, tok = _make_model_and_tokenizer()
+    examples = [
+        SFTExample("O que é um LLM?", "Um modelo de linguagem grande."),
+        SFTExample("Como funciona o RoPE?", "Rotaciona consultas e chaves."),
+        SFTExample("O que é um LLM?", "Um modelo de linguagem grande."),
+        SFTExample("Como funciona o RoPE?", "Rotaciona consultas e chaves."),
+    ]
+    ckpt_dir = tmp_path / "sft_mid"
+    run_sft(
+        model,
+        examples=examples,
+        val_examples=examples,
+        tokenizer=tok,
+        config=SFTConfig(
+            epochs=2,
+            batch_size=1,
+            learning_rate=5e-3,
+            device="cpu",
+            checkpoint_dir=str(ckpt_dir),
+            evals_per_epoch=2,
+        ),
+    )
+    rows = [
+        json.loads(line)
+        for line in (ckpt_dir / "sft_metrics.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    epochs_logged = [row["epoch"] for row in rows]
+    # Meia época (0.5, 1.5) e fim de época (1, 2) devem ter sido avaliados.
+    assert 0.5 in epochs_logged
+    assert 1.5 in epochs_logged
+    assert (ckpt_dir / "sft_best.pt").exists()

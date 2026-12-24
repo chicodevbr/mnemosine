@@ -50,6 +50,10 @@ class SFTConfig:
     dtype: str = "float32"
     checkpoint_dir: str | None = None
     log_interval: int = 50
+    # Avaliações de validação por época (1 = só no fim, comportamento antigo).
+    # Com 2, o melhor checkpoint pode ser o de meia época — útil quando a
+    # segunda época já começa a overfitar o formato dos datasets.
+    evals_per_epoch: int = 1
 
 
 def format_chat_prompt(prompt: str) -> str:
@@ -210,10 +214,50 @@ def run_sft(
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         logger = ExperimentLogger(ckpt_dir / "sft_metrics.jsonl")
 
+    if config.evals_per_epoch < 1:
+        raise ValueError("evals_per_epoch deve ser >= 1")
+
     epoch_losses: list[float] = []
     best_val_loss = float("inf")
     global_step = 0
     trainable_params = [p for p in model.parameters() if p.requires_grad]
+
+    def evaluate_and_maybe_save(epoch_fraction: float, train_loss: float) -> float | None:
+        """Avalia no val e salva sft_best.pt se for o melhor score até aqui."""
+        nonlocal best_val_loss
+        val_loss: float | None = None
+        if encoded_val:
+            val_loss = evaluate_sft(
+                model=model,
+                encoded_val=encoded_val,
+                pad_token_id=pad_id,
+                batch_size=config.batch_size,
+                device=device,
+                autocast_ctx=autocast_ctx,
+            )
+        if logger is not None:
+            metrics: dict[str, float | int | str] = {
+                "epoch": round(epoch_fraction, 3),
+                "train_loss": round(train_loss, 5),
+            }
+            if val_loss is not None:
+                metrics["val_loss"] = round(val_loss, 5)
+            logger.log(step=global_step, metrics=metrics)
+        # Sem val, só o fim de época compete pelo "best" (loss parcial de
+        # meia época não é comparável com a média da época inteira).
+        is_epoch_end = abs(epoch_fraction - round(epoch_fraction)) < 1e-9
+        if ckpt_dir is not None and (val_loss is not None or is_epoch_end):
+            score = val_loss if val_loss is not None else train_loss
+            if score < best_val_loss:
+                best_val_loss = score
+                _save_sft_checkpoint(
+                    ckpt_dir / "sft_best.pt",
+                    model=model,
+                    optimizer=optimizer,
+                    step=global_step,
+                    best_val_loss=best_val_loss,
+                )
+        return val_loss
 
     model.train()
 
@@ -224,6 +268,12 @@ def run_sft(
 
         optimizer.zero_grad(set_to_none=True)
         accum_counter = 0
+        epoch_step = 0
+        mid_eval_steps = {
+            round(steps_per_epoch * i / config.evals_per_epoch)
+            for i in range(1, config.evals_per_epoch)
+        }
+        mid_eval_steps = {s for s in mid_eval_steps if 0 < s < steps_per_epoch}
 
         for batch_idx, start in enumerate(range(0, len(encoded), config.batch_size), start=1):
             batch_pairs = [encoded[i] for i in perm[start : start + config.batch_size]]
@@ -269,6 +319,20 @@ def run_sft(
                 optimizer.zero_grad(set_to_none=True)
                 accum_counter = 0
                 global_step += 1
+                epoch_step += 1
+
+                if epoch_step in mid_eval_steps:
+                    mid_val = evaluate_and_maybe_save(
+                        epoch - 1 + epoch_step / steps_per_epoch,
+                        running_loss / max(1, num_batches),
+                    )
+                    if verbose and mid_val is not None:
+                        print(
+                            f"  [SFT ep {epoch}/{config.epochs} meio | "
+                            f"step {global_step}/{total_opt_steps}] "
+                            f"val_loss={mid_val:.4f}",
+                            flush=True,
+                        )
 
                 if verbose and config.log_interval > 0 and global_step % config.log_interval == 0:
                     print(
@@ -281,25 +345,7 @@ def run_sft(
         mean_loss = running_loss / max(1, num_batches)
         epoch_losses.append(mean_loss)
 
-        val_loss: float | None = None
-        if encoded_val:
-            val_loss = evaluate_sft(
-                model=model,
-                encoded_val=encoded_val,
-                pad_token_id=pad_id,
-                batch_size=config.batch_size,
-                device=device,
-                autocast_ctx=autocast_ctx,
-            )
-
-        if logger is not None:
-            metrics: dict[str, float | int | str] = {
-                "epoch": epoch,
-                "train_loss": round(mean_loss, 5),
-            }
-            if val_loss is not None:
-                metrics["val_loss"] = round(val_loss, 5)
-            logger.log(step=global_step, metrics=metrics)
+        val_loss = evaluate_and_maybe_save(float(epoch), mean_loss)
 
         if verbose:
             val_str = f" | val_loss={val_loss:.4f}" if val_loss is not None else ""
@@ -307,18 +353,6 @@ def run_sft(
                 f"[SFT epoch {epoch:2d}/{config.epochs}] train_loss={mean_loss:.4f}{val_str}",
                 flush=True,
             )
-
-        if ckpt_dir is not None:
-            score = val_loss if val_loss is not None else mean_loss
-            if score < best_val_loss:
-                best_val_loss = score
-                _save_sft_checkpoint(
-                    ckpt_dir / "sft_best.pt",
-                    model=model,
-                    optimizer=optimizer,
-                    step=global_step,
-                    best_val_loss=best_val_loss,
-                )
 
     if ckpt_dir is not None:
         _save_sft_checkpoint(

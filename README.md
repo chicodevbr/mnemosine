@@ -68,7 +68,7 @@ Tokens: ['Uma', ' noite', ' destas', ',', ' vindo', ' da', ' cidade', ' para', '
 | `medium-pt-125m-2.5b` *(Chinchilla)* | 122,7M | 16L · 12H (4 KV) · d=768 · ctx=1024 | FineWeb-2 (8,5 GB) + Wiki (1,5 GB), dedup + `<\|eos\|>` | 2,50B | 9.537 | 2,6304 | 13,88 | `BPB = 1,0111` *(loop val ≈ 2,86)* |
 | **`large-pt-350m-6.65b` *(Chinchilla)*** | **332,5M** | **28L · 16H (4 KV) · d=1024 · ctx=1024** | **FineWeb-2 (22 GB) + Wiki inteira (2,5 GB), 8,48M docs, dedup + `<\|eos\|>`** | **6,66B** *(6,18B únicos)* | **12.700** | **2,6550** *(loop: 2,6967)* | **14,23** *(204k tok `val.bin`)* | **~70k tok/s (~51% MFU A100), zero spikes, SFT `val_loss = 1,7538`** |
 
-> **Lição prática de *Scaling Laws*:** no mesmo pipeline multi-fonte (avaliação rigorosa no `val.bin` de documentos inéditos, zero vazamento), escalar de **123M (2,5B)** para **332M (6,66B)** reduziu a `val_loss` de loop de `~2,86` para **`2,6967`** (`PPL = 14,23` em 204.800 tokens do `val.bin`), baixou a `val_loss` de SFT de **`2,3748` → `1,7538`** e eliminou loops de repetição até em decodificação *greedy* (`temp=0.0`).
+> **Lição prática de *Scaling Laws*:** escalar de **123M (2,5B tokens)** para **332M (6,66B tokens)** eliminou loops de repetição até em decodificação *greedy* (`temp=0.0`). As perdas e perplexidades da tabela, porém, **não se comparam entre corridas**: cada uma treina o próprio tokenizador BPE e mede no próprio `val.bin`. A comparação justa entre 123M e 332M é *bits-per-byte* no mesmo texto (passo 1 de [`docs/posttrain-350m.md`](docs/posttrain-350m.md)), ainda pendente.
 
 <p align="center">
   <img src="docs/assets/pretrain_33m_wikipedia.png" alt="Curva de pré-treino MnemosineLM 33,5M Wikipedia PT-BR" width="32%" />
