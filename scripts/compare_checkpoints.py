@@ -5,16 +5,18 @@ a diferença no relatório é o modelo, não o sorteio.
 
 Uso (base 123M vs base 332M, modo continuação):
     python scripts/compare_checkpoints.py \
-        --model 123M-base=/content/drive/MyDrive/mnemosine_runs/medium-pt-125m-2.5b/best.pt \
-        --model 332M-base=/content/drive/MyDrive/mnemosine_runs/large-pt-350m-6.65b/best.pt \
-        --tokenizer /content/drive/MyDrive/mnemosine_runs/large-pt-350m-6.65b/tokenizer.json \
+        --model 123M-base=$MEDIUM_DIR/best.pt:$MEDIUM_DIR/tokenizer.json \
+        --model 332M-base=$RUNS_DIR/best.pt \
+        --tokenizer $RUNS_DIR/tokenizer.json \
         --mode base \
         --output-dir /content/drive/MyDrive/mnemosine_runs/large-pt-350m-6.65b/eval
 
 Uso (SFT, modo chat): troque os checkpoints por sft_best.pt e use --mode chat.
 
-Se um modelo usa outro tokenizador, informe por modelo:
-    --model rotulo=checkpoint.pt:/caminho/tokenizer.json
+Cada corrida treina o próprio BPE: modelos de corridas diferentes precisam do
+próprio tokenizador, informado por modelo (``rotulo=checkpoint.pt:tokenizer.json``).
+O ``--tokenizer`` vale só para quem não informar o seu. Os dois têm 16.384 tokens,
+então um tokenizador trocado não dá erro: dá texto sem sentido.
 """
 
 from __future__ import annotations
@@ -146,9 +148,23 @@ def main() -> None:
     if args.decoding in ("sample", "both"):
         decodings.append(("sample-t0.7", 0.7))
 
+    specs = [parse_model_spec(spec, args.tokenizer) for spec in args.model]
+    # Checkpoints de pastas (corridas) diferentes com o mesmo tokenizador quase
+    # sempre é engano: cada corrida treina o próprio BPE com o mesmo tamanho.
+    by_tokenizer: dict[Path, set[Path]] = {}
+    for _, ckpt_path, tok_path in specs:
+        by_tokenizer.setdefault(tok_path, set()).add(ckpt_path.parent)
+    for tok_path, run_dirs in by_tokenizer.items():
+        if len(run_dirs) > 1:
+            print(
+                f"[aviso] {tok_path} está sendo usado por checkpoints de pastas diferentes "
+                f"({', '.join(sorted(str(d) for d in run_dirs))}). Se forem corridas "
+                "diferentes, passe o tokenizador de cada uma: rotulo=ckpt.pt:tokenizer.json",
+                flush=True,
+            )
+
     results: list[dict[str, Any]] = []
-    for spec in args.model:
-        label, ckpt_path, tok_path = parse_model_spec(spec, args.tokenizer)
+    for label, ckpt_path, tok_path in specs:
         tokenizer = load_any_tokenizer(tok_path)
         model, payload = load_checkpoint(ckpt_path, device=device)
         print(
