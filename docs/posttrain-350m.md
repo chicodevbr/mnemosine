@@ -31,13 +31,28 @@ python scripts/evaluate.py \
 Comparação 123M vs 332M na suíte fixa (`eval/prompts_pt.jsonl`), modo
 continuação, decodificação greedy (determinística):
 
+Cada modelo tem o próprio tokenizador (cada corrida treina o seu BPE), então
+passe o do 123M junto com o checkpoint dele:
+
 ```bash
 python scripts/compare_checkpoints.py \
-    --model 123M-base=$MEDIUM_DIR/best.pt \
+    --model 123M-base=$MEDIUM_DIR/best.pt:$MEDIUM_DIR/tokenizer.json \
     --model 332M-base=$RUNS_DIR/best.pt \
     --tokenizer $RUNS_DIR/tokenizer.json \
     --mode base \
     --output-dir $RUNS_DIR/eval
+```
+
+Perda e perplexidade de modelos com tokenizadores e `val.bin` diferentes não
+se comparam. Para saber se o 332M ficou melhor que o 123M, meça os dois em
+bits por byte no mesmo texto (roda em T4 ou CPU):
+
+```bash
+python scripts/download_pt_corpus.py   # data/raw/machado_pt.txt
+python scripts/evaluate.py --checkpoint $RUNS_DIR/best.pt \
+    --tokenizer $RUNS_DIR/tokenizer.json --text data/raw/machado_pt.txt
+python scripts/evaluate.py --checkpoint $MEDIUM_DIR/best.pt \
+    --tokenizer $MEDIUM_DIR/tokenizer.json --text data/raw/machado_pt.txt
 ```
 
 Leia o `compare_base.md` lado a lado. As métricas automáticas
@@ -47,8 +62,11 @@ qualidade se julga lendo.
 ## 2. SFT v1 (dezenas de minutos de GPU)
 
 2 épocas, full fine-tuning, mistura Canarim/Aira/Alpaca com teto por fonte,
-dedup entre fontes, 400 exemplos sintéticos de abstenção e avaliação a cada
-meia época (o melhor checkpoint pode ser o de meia época):
+dedup entre fontes, ~40 exemplos sintéticos de abstenção (cada pergunta uma
+vez só) e avaliação a cada meia época (o melhor checkpoint pode ser o de meia
+época). Se a GPU apertar, `--epochs 1` entrega quase todo o ganho: no SFT
+anterior a 2ª época levou a validação só de 1,7694 para 1,7538, e a 3ª piorou
+(1,8229).
 
 ```bash
 python -u scripts/sft_pt.py \
@@ -59,13 +77,16 @@ python -u scripts/sft_pt.py \
     --source-cap canarim=12000 --source-cap aira=10000 --source-cap alpaca=8000 \
     --max-examples 30000 \
     --epochs 2 --evals-per-epoch 2 \
-    --abstention-examples 400 \
+    --abstention-examples 40 \
     --batch-size 8 --grad-accum-steps 4 \
     --learning-rate 5e-5 \
     --dtype bfloat16
 ```
 
 Saída em pasta separada (`sft-v1/sft_best.pt`) para nunca sobrescrever o base.
+
+A `val_loss` do SFT v1 não se compara com a do SFT antigo (1,7538): a mistura
+e o conjunto de validação são outros. A comparação entre os dois é a suíte fixa.
 
 ## 3. Avaliar o SFT na mesma suíte, modo chat
 
