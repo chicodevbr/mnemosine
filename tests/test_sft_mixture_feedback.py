@@ -9,6 +9,7 @@ from mnemosine.posttrain.feedback import (
     write_sft_jsonl,
 )
 from mnemosine.posttrain.mixture import (
+    abstention_pool,
     dedupe_examples,
     make_abstention_examples,
     normalize_for_dedup,
@@ -40,11 +41,19 @@ def test_quality_filter_drops_short_and_repetitive() -> None:
 
 
 def test_abstention_examples_count_and_content() -> None:
-    examples = make_abstention_examples(400, seed=42)
-    assert len(examples) == 400
+    examples = make_abstention_examples(10, seed=42)
+    assert len(examples) == 10
     joined = " ".join(ex.response.lower() for ex in examples)
     assert "não" in joined
     assert make_abstention_examples(0) == []
+
+
+def test_abstention_examples_never_repeat_a_prompt() -> None:
+    # Pedir mais do que o pool devolve só o pool, sem repetir perguntas.
+    examples = make_abstention_examples(400, seed=42)
+    prompts = [ex.prompt for ex in examples]
+    assert len(prompts) == len(set(prompts))
+    assert len(examples) == len(abstention_pool(seed=42))
 
 
 def test_feedback_requires_approval_and_rejects_private() -> None:

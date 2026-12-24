@@ -144,10 +144,8 @@ _ABSTAIN_REALTIME = [
 ]
 
 
-def make_abstention_examples(count: int, *, seed: int = 42) -> list[SFTExample]:
-    """Gera ``count`` exemplos de abstenção variando templates e tópicos."""
-    if count <= 0:
-        return []
+def abstention_pool(*, seed: int = 42) -> list[SFTExample]:
+    """Todas as perguntas únicas de abstenção que os templates geram (sem repetição)."""
     rng = random.Random(seed)
     pool: list[SFTExample] = []
     for topic in _FUTURE_TOPICS:
@@ -167,13 +165,18 @@ def make_abstention_examples(count: int, *, seed: int = 42) -> list[SFTExample]:
         pool.append(SFTExample(f"Você sabe {topic}?", rng.choice(_ABSTAIN_REALTIME)))
     pool.extend(SFTExample(q, a) for q, a in _FALSE_PREMISE)
     rng.shuffle(pool)
-    if count <= len(pool):
-        return pool[:count]
-    # Repete com embaralhamento novo; duplicatas exatas são raras o bastante
-    # para um bloco de ~1% da mistura, e o dedup do restante não se aplica aqui.
-    out = list(pool)
-    while len(out) < count:
-        extra = list(pool)
-        rng.shuffle(extra)
-        out.extend(extra)
-    return out[:count]
+    return pool
+
+
+def make_abstention_examples(count: int, *, seed: int = 42) -> list[SFTExample]:
+    """Até ``count`` exemplos de abstenção, cada pergunta no máximo uma vez.
+
+    Os templates geram poucas perguntas únicas (~40). Repetir as mesmas
+    perguntas várias vezes por época faz o modelo decorar a frase "não sei"
+    e tende a espalhar a abstenção para perguntas parecidas que têm resposta
+    ("Você sabe qual é a capital do Brasil?"). Por isso não há repetição:
+    pedir mais do que o pool devolve só o pool.
+    """
+    if count <= 0:
+        return []
+    return abstention_pool(seed=seed)[:count]

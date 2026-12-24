@@ -12,7 +12,7 @@ Uso (receita do 332M; ver configs/sft_350m.yaml e docs/posttrain-350m.md):
         --source-cap canarim=12000 --source-cap aira=10000 --source-cap alpaca=8000 \
         --max-examples 30000 \
         --epochs 2 --evals-per-epoch 2 \
-        --abstention-examples 400 \
+        --abstention-examples 40 \
         --batch-size 8 --grad-accum-steps 4 \
         --learning-rate 5e-5 \
         --dtype bfloat16

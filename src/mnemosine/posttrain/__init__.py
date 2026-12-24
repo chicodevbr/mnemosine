@@ -29,6 +29,7 @@ from mnemosine.posttrain.lora import (
     merge_lora,
 )
 from mnemosine.posttrain.mixture import (
+    abstention_pool,
     dedupe_examples,
     make_abstention_examples,
     normalize_for_dedup,
@@ -85,6 +86,7 @@ __all__ = [
     "grpo_loss",
     "run_grpo",
     "dedupe_examples",
+    "abstention_pool",
     "make_abstention_examples",
     "normalize_for_dedup",
     "quality_filter",
