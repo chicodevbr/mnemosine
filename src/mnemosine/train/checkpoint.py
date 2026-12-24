@@ -53,6 +53,21 @@ def load_checkpoint(
     um arquivo `.pt` de origem desconhecida não consegue executar código via pickle.
     """
     payload: dict[str, Any] = torch.load(Path(path), map_location=device, weights_only=True)
+    if payload.get("quantization") == "int8_per_channel":
+        from mnemosine.quant.int8 import Int8Embedding, Int8Linear, prepare_int8_skeleton
+
+        model_cfg = ModelConfig(**payload["model_config"])
+        quantize_embeddings = bool(payload.get("quantize_embeddings", True))
+        model = MnemosineLM(model_cfg).to(device)
+        prepare_int8_skeleton(model, quantize_embeddings=quantize_embeddings)
+        model.load_state_dict(payload["model_state_dict"])
+        if model.config.tie_weights and quantize_embeddings:
+            if isinstance(model.tok_emb, Int8Embedding) and isinstance(model.lm_head, Int8Linear):
+                model.lm_head.weight_int8 = model.tok_emb.weight_int8
+                model.lm_head.scale = model.tok_emb.scale
+        model.eval()
+        return model, payload
+
     model_cfg = ModelConfig(**payload["model_config"])
     model = MnemosineLM(model_cfg).to(device)
     model.load_state_dict(payload["model_state_dict"])
