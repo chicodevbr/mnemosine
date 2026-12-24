@@ -107,9 +107,21 @@ def test_hf_space_app_format_helper_and_runtime_builder(tmp_path: Path) -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    reply = mod.format_agent_reply("36", "<tool>calc(48 - 12)</tool>", 1, 0.42, True)
-    assert "**36**" in reply
-    assert "<tool>calc(48 - 12)</tool>" in reply
+    from mnemosine.agents import AgentStep
+
+    step = AgentStep(
+        generated_before_obs="<tool>calc(48 - 12)</tool>",
+        tool_name="calc",
+        tool_arg="48 - 12",
+        observation="36",
+    )
+    reply = mod.format_agent_reply(
+        "36", "<tool>calc(48 - 12)</tool>", 1, 0.42, True, steps=[step]
+    )
+    assert "mn-answer" in reply
+    assert "36" in reply
+    assert "calc(48 - 12)" in reply
+    assert "<details" in reply
 
     tok = BPETokenizer.train("Olá mundo em português! " * 20, vocab_size=265)
     tok_path = tmp_path / "tokenizer.json"
