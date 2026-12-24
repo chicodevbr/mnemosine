@@ -5,7 +5,7 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.2%2B-ee4c2c)
 ![Ruff](https://img.shields.io/badge/lint-ruff-261230)
 
-**Mnemosine** é um projeto de engenharia e estudo prático que implementa **toda a pilha moderna de um Large Language Model (LLM) do zero**, em português (PT-BR) — do cálculo manual de gradientes em NumPy até um modelo Transformer de **123M de parâmetros** pré-treinado em **2,55 bilhões de tokens (receita Chinchilla)** e transformado em um **Agente com Tool Calling multi-step**.
+**Mnemosine** é um projeto de engenharia e estudo prático que implementa **toda a pilha moderna de um Large Language Model (LLM) do zero**, em português (PT-BR) — do cálculo manual de gradientes em NumPy até um modelo Transformer de **332M de parâmetros** pré-treinado em **6,66 bilhões de tokens (receita Chinchilla)** e um **Agente com Tool Calling multi-step**.
 
 Sem frameworks opacos de treino no núcleo: tokenizador, Transformer, otimizador, loop distribuído/AMP, LoRA, SFT, DPO, BM25 RAG, GRPO (RLVR) e loop de ferramentas foram escritos do zero, testados com `pytest` e validados em experimentos reais em GPU (T4, L4 e A100).
 
@@ -15,9 +15,9 @@ Sem frameworks opacos de treino no núcleo: tokenizador, Transformer, otimizador
 
 ```mermaid
 flowchart LR
-    A["Corpus PT-BR<br/>FineWeb-2 + Wikipedia<br/>(3,43M docs | 10 GB)"] --> B["Tokenizador BPE<br/>Byte-Level 16.384<br/>(4,08 bytes/tok)"]
+    A["Corpus PT-BR<br/>FineWeb-2 + Wikipedia<br/>(8,48M docs | 24,5 GB)"] --> B["Tokenizador BPE<br/>Byte-Level 16.384<br/>(4,08 bytes/tok)"]
     B --> C["Pipeline Documental<br/>Dedup SHA-256 + Filtro<br/>+ Packing EOS"]
-    C --> D["Pre-training 123M<br/>RMSNorm · RoPE · GQA<br/>SwiGLU · 2,55B tokens"]
+    C --> D["Pre-training até 332M<br/>RMSNorm · RoPE · GQA<br/>SwiGLU · 6,66B tokens"]
     D --> E["Post-training<br/>LoRA · SFT · DPO<br/>Destilação Qwen2.5"]
     E --> F["RLVR / GRPO<br/>Estilo DeepSeek-R1<br/>Schulman k3 KL"]
     E --> G["Agente Tool Calling<br/>calc AST + busca BM25<br/>obs Loss Masking"]
@@ -59,24 +59,30 @@ Tokens: ['Uma', ' noite', ' destas', ',', ' vindo', ' da', ' cidade', ' para', '
 
 ---
 
-### 2. Pré-treinamento e Leis de Escala (33,5M → 123M → 123M Chinchilla 2,55B)
+### 2. Pré-treinamento e Leis de Escala (33,5M → 123M → 332M Chinchilla 6,66B)
 
-| Experimento | Parâmetros | Arquitetura | Corpus & Pipeline | Tokens de Treino | Passos | Val Loss (nats) | Perplexity (PPL) | Bits-per-Byte (BPB) |
-|---|---:|---|---|---:|---:|---:|---:|---:|
-| `small-pt-wikipedia` | 33,5M | 8L · 8H (4 KV) · d=512 · ctx=512 | Wikipedia PT (150 MB) | 38,1M | 4.750 | 2,7702 | 15,96 | 1,0159 |
-| `medium-pt-125m` *(subtreinado)* | 122,7M | 16L · 12H (4 KV) · d=768 · ctx=1024 | FineWeb-2 + Wiki (1 GB) | ~262M | 4.000 | 3,4801 | 32,46 | 1,2695 |
-| **`medium-pt-125m-2.5b` (Chinchilla)** | **122,7M** | **16L · 12H (4 KV) · d=768 · ctx=1024** | **FineWeb-2 (8,5 GB) + Wiki (1,5 GB), dedup + filtro + `<\|eos\|>` packing** | **2,55B** *(~20,8 tok/param)* | **9.537** | **2,6304** | **13,88** | **1,0111** |
+| Experimento | Parâmetros | Arquitetura | Corpus & Pipeline | Tokens Vistos | Passos | Val Loss (nats) | Perplexity (PPL) | Observação |
+|---|---:|---|---|---:|---:|---:|---:|---|
+| `small-pt-wikipedia` | 33,5M | 8L · 8H (4 KV) · d=512 · ctx=512 | Wikipedia PT (150 MB) | 38,1M | 4.750 | 2,7702 | 15,96 | `BPB = 1,0159` *(slice Wiki)* |
+| `medium-pt-125m` *(subtreinado)* | 122,7M | 16L · 12H (4 KV) · d=768 · ctx=1024 | FineWeb-2 + Wiki (1 GB) | ~262M | 4.000 | 3,4801 | 32,46 | `BPB = 1,2695` *(~2 tok/param)* |
+| `medium-pt-125m-2.5b` *(Chinchilla)* | 122,7M | 16L · 12H (4 KV) · d=768 · ctx=1024 | FineWeb-2 (8,5 GB) + Wiki (1,5 GB), dedup + `<\|eos\|>` | 2,50B | 9.537 | 2,6304 | 13,88 | `BPB = 1,0111` *(loop val ≈ 2,86)* |
+| **`large-pt-350m-6.65b` *(Chinchilla)*** | **332,5M** | **28L · 16H (4 KV) · d=1024 · ctx=1024** | **FineWeb-2 (22 GB) + Wiki inteira (2,5 GB), 8,48M docs, dedup + `<\|eos\|>`** | **6,66B** *(6,18B únicos)* | **12.700** | **2,6550** *(loop: 2,6967)* | **14,23** *(204k tok `val.bin`)* | **~70k tok/s (~51% MFU A100), zero spikes, SFT `val_loss = 1,7538`** |
 
-> **Lição prática de *Scaling Laws*:** o mesmo modelo de 122,7M saltou de **PPL 32,46** (quando subtreinado com ~2 tokens/parâmetro) para **PPL 13,88** e **BPB 1,0111** (com *zero overfitting* entre treino e validação ao longo de 9.537 passos) ao seguir a proporção de Chinchilla (~20 tokens/parâmetro) com deduplicação e `<|eos|>` packing.
+> **Lição prática de *Scaling Laws*:** no mesmo pipeline multi-fonte (avaliação rigorosa no `val.bin` de documentos inéditos, zero vazamento), escalar de **123M (2,5B)** para **332M (6,66B)** reduziu a `val_loss` de loop de `~2,86` para **`2,6967`** (`PPL = 14,23` em 204.800 tokens do `val.bin`), baixou a `val_loss` de SFT de **`2,3748` → `1,7538`** e eliminou loops de repetição até em decodificação *greedy* (`temp=0.0`).
 
 <p align="center">
-  <img src="docs/assets/pretrain_33m_wikipedia.png" alt="Curva de pré-treino MnemosineLM 33,5M Wikipedia PT-BR" width="48%" />
-  <img src="docs/assets/pretrain_123m_chinchilla_2p5b.png" alt="Curva de pré-treino MnemosineLM 123M Chinchilla 2,55B tokens" width="48%" />
+  <img src="docs/assets/pretrain_33m_wikipedia.png" alt="Curva de pré-treino MnemosineLM 33,5M Wikipedia PT-BR" width="32%" />
+  <img src="docs/assets/pretrain_123m_chinchilla_2p5b.png" alt="Curva de pré-treino MnemosineLM 123M Chinchilla 2,55B tokens" width="32%" />
+  <img src="docs/assets/pretrain_332m_chinchilla_6p65b.png" alt="Curva de pré-treino MnemosineLM 332M Chinchilla 6,65B tokens" width="32%" />
 </p>
 
-Amostra real do modelo base **123M Chinchilla (2,55B)** (`temp=0.8, top_p=0.9, rep=1.15`):
+Amostra real do modelo base **332M Chinchilla (6,66B)** (`temp=0.7, top_k=20, rep=1.15`):
 > **Prompt:** `A inteligência artificial no Brasil`
-> **Continuação:** *é uma das mais avançadas em inovação e tecnologia. "Nosso maior desafio é entender como se desenvolve o mercado, os processos de negócio e a realidade dos nossos clientes", explica Eduardo Dantas, presidente da AstraZeneca-Brasil. "Mas, para isso, precisamos conhecer muito bem as startups que estão surgindo no Brasil e descobrir qual o momento mais adequado para elas", diz o executivo.*
+> **Continuação:** *, por exemplo, tem se tornado cada vez mais frequente. As empresas do setor já estão investindo em soluções para a criação de modelos que permitam que o cliente crie e implante máquinas personalizadas para as necessidades específicas da empresa. "A ideia é que haja uma evolução natural nas áreas de inteligência artificial e machine learning, além das ferramentas tradicionais como chatbots", conta Lara. "O objetivo desse projeto é trazer um ambiente mais seguro, com soluções práticas e seguras para os clientes, e assim fazer com que eles entreguem o melhor resultado possível."*
+
+Amostra real pós-SFT (**332M**, 30k instruções PT-BR, `val_loss = 1,7538`):
+> **Usuário:** `Dê três dicas para estudar melhor.`
+> **Assistente:** *Três dicas para estudar melhor são: 1) Aprenda a ler e escrever em um ritmo consistente; 2) Exercícios de atenção plena, como respiração profunda ou meditação; e 3) Pratique técnicas de estudo eficazes, como repetição espaçada, foco na tarefa e prática.*
 
 ---
 
