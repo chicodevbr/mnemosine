@@ -96,3 +96,30 @@ def test_bpe_special_tokens_handling() -> None:
 def test_bpe_rejects_vocab_size_too_small() -> None:
     with pytest.raises(ValueError):
         BPETokenizer.train("olá", vocab_size=200)
+
+
+def test_train_tokenizer_streaming_slices_handles_large_utf8_files(tmp_path: Path) -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "train_tokenizer.py"
+    spec = importlib.util.spec_from_file_location("train_tokenizer_script", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    corpus = tmp_path / "large_pt.txt"
+    prefix = "Acentuação inicial: coração, pão, ação.\n" * 40
+    middle = "Meio do corpus em português com várias palavras.\n" * 100
+    suffix = "Trecho final de validação: inteligência artificial em 2026!\n" * 40
+    corpus.write_text(prefix + middle + suffix, encoding="utf-8")
+
+    train_text, val_text = module.load_train_val_slices(
+        corpus,
+        max_train_chars=300,
+        max_val_chars=250,
+        stream_threshold_bytes=1024,
+    )
+    assert len(train_text) == 300
+    assert len(val_text) == 250
+    assert train_text.startswith("Acentuação inicial:")
+    assert val_text.endswith("inteligência artificial em 2026!\n")

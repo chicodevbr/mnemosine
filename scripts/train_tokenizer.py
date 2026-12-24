@@ -13,6 +13,32 @@ from pathlib import Path
 from mnemosine.tokenizer import BPETokenizer, CharTokenizer
 
 
+def load_train_val_slices(
+    path: Path,
+    max_train_chars: int,
+    max_val_chars: int,
+    stream_threshold_bytes: int = 20_000_000,
+) -> tuple[str, str]:
+    """Carrega fatias de treino e validação sem ler arquivos multi-GB inteiros na RAM."""
+    file_size = path.stat().st_size
+    if file_size > stream_threshold_bytes and file_size > (max_train_chars + max_val_chars) * 4:
+        with path.open("r", encoding="utf-8") as fh:
+            train_text = fh.read(max_train_chars)
+        tail_bytes = max_val_chars * 4
+        with path.open("rb") as fh:
+            fh.seek(max(0, file_size - tail_bytes))
+            raw_tail = fh.read()
+        # Ignora eventual byte quebrado de caractere UTF-8 no início do seek
+        val_text = raw_tail.decode("utf-8", errors="ignore")[-max_val_chars:]
+        return train_text, val_text
+
+    full_text = path.read_text(encoding="utf-8")
+    split_idx = int(len(full_text) * 0.9)
+    train_text = full_text[:split_idx][:max_train_chars]
+    val_text = full_text[split_idx:][:max_val_chars]
+    return train_text, val_text
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Treina e avalia tokenizadores em PT-BR.")
     parser.add_argument(
@@ -53,11 +79,11 @@ def main() -> None:
             "uv run python scripts/download_pt_corpus.py"
         )
 
-    full_text = args.input.read_text(encoding="utf-8")
-    # Separa 90% treino / 10% validação para medir compressão fora da amostra
-    split_idx = int(len(full_text) * 0.9)
-    train_text = full_text[:split_idx][: args.max_train_chars]
-    val_text = full_text[split_idx:][: args.max_val_chars]
+    train_text, val_text = load_train_val_slices(
+        args.input,
+        max_train_chars=args.max_train_chars,
+        max_val_chars=args.max_val_chars,
+    )
     val_bytes = len(val_text.encode("utf-8"))
 
     print(
