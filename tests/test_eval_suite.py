@@ -18,7 +18,14 @@ def test_bundled_suite_is_valid_and_covers_abstention() -> None:
     prompts = load_eval_prompts(REPO_ROOT / "eval" / "prompts_pt.jsonl")
     assert len(prompts) >= 20
     categories = {p.category for p in prompts}
-    assert {"continuacao", "factual", "raciocinio", "instrucao", "abstencao"} <= categories
+    assert {
+        "continuacao",
+        "factual",
+        "raciocinio",
+        "instrucao",
+        "abstencao",
+        "controle",
+    } <= categories
     base = filter_prompts(prompts, "base")
     chat = filter_prompts(prompts, "chat")
     assert base and chat
@@ -85,3 +92,14 @@ def test_report_and_summary_group_by_model() -> None:
     report = render_markdown_report(results)
     assert "332M-base" in report and "123M-base" in report
     assert "fat-capital" in report
+
+
+def test_suite_prompts_do_not_leak_into_abstention_training() -> None:
+    # A suíte mede generalização: nenhum prompt dela pode estar nos exemplos
+    # sintéticos de abstenção que entram no treino do SFT.
+    from mnemosine.posttrain import abstention_pool, normalize_for_dedup
+
+    prompts = load_eval_prompts(REPO_ROOT / "eval" / "prompts_pt.jsonl")
+    suite = {normalize_for_dedup(p.prompt_for("chat")) for p in filter_prompts(prompts, "chat")}
+    train = {normalize_for_dedup(ex.prompt) for ex in abstention_pool(seed=42)}
+    assert suite.isdisjoint(train)
