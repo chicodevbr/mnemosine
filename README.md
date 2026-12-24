@@ -188,7 +188,8 @@ mnemosine/
 │   ├── quant/                           # Quantização simétrica INT8 por canal (Int8Linear / Int8Embedding)
 │   └── utils.py                         # Seeds, device auto-detect, YAML e logging
 ├── scripts/                             # CLIs (pretrain, sft, dpo, grpo, distill, rag, quantize_int8, agent_chat)
-├── notebooks/                           # 11 notebooks prontos para Google Colab (T4 / L4 / A100)
+├── notebooks/                           # 12 notebooks prontos para Google Colab (T4 / L4 / A100 / CPU)
+├── spaces/mnemosine/                    # App Gradio mobile-first para deploy 24/7 no Hugging Face Spaces
 └── tests/                               # Suíte de testes automatizados (pytest)
 ```
 
@@ -209,6 +210,7 @@ mnemosine/
 | [`colab_grpo_reasoning.ipynb`](notebooks/colab_grpo_reasoning.ipynb) | RLVR / **GRPO (estilo DeepSeek-R1)** do zero em PT-BR (`Qwen2.5-1.5B` e `Mnemosine 123M`) | T4 / L4 |
 | [`colab_tool_calling_agent.ipynb`](notebooks/colab_tool_calling_agent.ipynb) | **Tool Calling & Agente Multi-Step** (`calc` AST + `busca` BM25 + `<obs>` loss masking) no 123M | T4 / L4 |
 | [`colab_tool_calling_350m.ipynb`](notebooks/colab_tool_calling_350m.ipynb) | **Agente Mnemosine 332M** (`calc` multi-step/desconto + `busca` BM25 + abstenção ancorada + guardrail anti-injection) | L4 / A100 / T4 |
+| [`colab_deploy_hf_space.ipynb`](notebooks/colab_deploy_hf_space.ipynb) | **Deploy 24/7 no Hugging Face Spaces** (quantiza 332M -> INT8 ~335 MB e publica app Gradio para celular) | CPU (gratuito!) |
 
 ---
 

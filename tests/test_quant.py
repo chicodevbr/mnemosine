@@ -93,3 +93,43 @@ def test_quantize_model_int8_reduces_memory_and_matches_logits(tmp_path: Path) -
     # Geração com KV-Cache deve funcionar normalmente no modelo INT8
     gen = loaded_auto.generate(x[:1, :4], max_new_tokens=6, temperature=0.0, use_cache=True)
     assert gen.shape == (1, 10)
+
+
+def test_hf_space_app_format_helper_and_runtime_builder(tmp_path: Path) -> None:
+    import importlib.util
+
+    from mnemosine.tokenizer import BPETokenizer
+
+    repo_root = Path(__file__).resolve().parents[1]
+    app_path = repo_root / "spaces" / "mnemosine" / "app.py"
+    spec = importlib.util.spec_from_file_location("mnemosine_space_app", app_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    reply = mod.format_agent_reply("36", "<tool>calc(48 - 12)</tool>", 1, 0.42, True)
+    assert "**36**" in reply
+    assert "<tool>calc(48 - 12)</tool>" in reply
+
+    tok = BPETokenizer.train("Olá mundo em português! " * 20, vocab_size=265)
+    tok_path = tmp_path / "tokenizer.json"
+    tok.save(tok_path)
+    model = MnemosineLM(
+        ModelConfig(
+            vocab_size=tok.vocab_size,
+            context_length=32,
+            n_layers=1,
+            n_heads=2,
+            n_kv_heads=1,
+            d_model=32,
+            d_ff=64,
+        )
+    )
+    quantize_model_int8(model)
+    ckpt_path = tmp_path / "agent_int8.pt"
+    save_int8_checkpoint(ckpt_path, model=model, step=1)
+
+    agent, info = mod.build_agent_runtime(ckpt_path, tok_path)
+    assert "int8_per_channel" in info
+    assert "calc" in agent.registry.names
+    assert "busca" in agent.registry.names
