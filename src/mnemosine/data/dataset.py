@@ -105,6 +105,14 @@ class TokenMemmapDataset:
         else:
             starts = np.random.randint(0, max_start, size=batch_size)
 
+        return self.batch_from_starts(starts, device)
+
+    def batch_from_starts(
+        self,
+        starts: np.ndarray,
+        device: torch.device,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Monta (x, y) a partir de posições de início explícitas."""
         x_np = np.stack([self.data[i : i + self.context_length] for i in starts]).astype(np.int64)
         y_np = np.stack([self.data[i + 1 : i + 1 + self.context_length] for i in starts]).astype(
             np.int64
@@ -117,3 +125,61 @@ class TokenMemmapDataset:
                 device, non_blocking=True
             )
         return x.to(device), y.to(device)
+
+
+class EpochBlockSampler:
+    """Amostragem **sem reposição** de janelas do `train.bin`, época por época.
+
+    `TokenMemmapDataset.sample_batch` sorteia inícios com reposição: num treino de
+    uma época (Chinchilla), ~37% das janelas nunca são vistas (1/e) e outras se
+    repetem. Aqui cada época percorre todos os blocos não sobrepostos numa ordem
+    embaralhada, então cada token é visto uma vez por época.
+
+    - A ordem de cada época vem de `seed + epoch` e um deslocamento de fronteira
+      sorteado por época (0..context_length-1), para que épocas seguintes não
+      vejam exatamente as mesmas janelas.
+    - É sem estado: o lote do micro-passo `i` depende só de `i`, então `--resume`
+      continua do ponto exato sem guardar nada no checkpoint.
+    """
+
+    def __init__(self, dataset: TokenMemmapDataset, seed: int = 42) -> None:
+        self.dataset = dataset
+        self.seed = seed
+        ctx = dataset.context_length
+        # Garante que o maior deslocamento (ctx - 1) ainda caiba com o alvo deslocado (+1).
+        self.blocks_per_epoch = (dataset.num_tokens - ctx) // ctx
+        if self.blocks_per_epoch < 1:
+            raise ValueError("Dataset pequeno demais para amostragem por época.")
+        self._cached_epoch = -1
+        self._cached_order: np.ndarray = np.empty(0, dtype=np.int64)
+        self._cached_offset = 0
+
+    def _epoch_plan(self, epoch: int) -> tuple[np.ndarray, int]:
+        if epoch != self._cached_epoch:
+            rng = np.random.default_rng(self.seed + epoch)
+            self._cached_offset = int(rng.integers(0, self.dataset.context_length))
+            self._cached_order = rng.permutation(self.blocks_per_epoch)
+            self._cached_epoch = epoch
+        return self._cached_order, self._cached_offset
+
+    def starts_for(self, first_sample: int, batch_size: int) -> np.ndarray:
+        """Posições de início das janelas `first_sample .. first_sample + batch_size - 1`."""
+        ctx = self.dataset.context_length
+        starts = np.empty(batch_size, dtype=np.int64)
+        for i in range(batch_size):
+            epoch, pos = divmod(first_sample + i, self.blocks_per_epoch)
+            order, offset = self._epoch_plan(epoch)
+            starts[i] = offset + int(order[pos]) * ctx
+        return starts
+
+    def epoch_of(self, sample_index: int) -> float:
+        """Época fracionária correspondente a um índice global de amostra."""
+        return sample_index / self.blocks_per_epoch
+
+    def batch(
+        self,
+        first_sample: int,
+        batch_size: int,
+        device: torch.device,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.dataset.batch_from_starts(self.starts_for(first_sample, batch_size), device)

@@ -1,6 +1,7 @@
 """Fase 3: Preparação de corpus em PT-BR e leitura de tokens com memória mapeada."""
 
 from mnemosine.data.dataset import (
+    EpochBlockSampler,
     TokenMemmapDataset,
     choose_token_dtype,
     prepare_binary_dataset,
@@ -14,6 +15,7 @@ from mnemosine.data.pipeline import (
 )
 
 __all__ = [
+    "EpochBlockSampler",
     "PipelineStats",
     "TokenMemmapDataset",
     "choose_token_dtype",

@@ -36,6 +36,26 @@ def main() -> None:
         "--compile", action="store_true", help="Ativa torch.compile (recomendado em GPU)."
     )
     parser.add_argument("--resume", type=Path, default=None, help="Checkpoint para retomar treino.")
+    parser.add_argument(
+        "--lr-schedule",
+        type=str,
+        default=None,
+        choices=["cosine", "wsd"],
+        help="Sobrescreve train.lr_schedule (wsd permite estender o treino depois).",
+    )
+    parser.add_argument(
+        "--decay-fraction",
+        type=float,
+        default=None,
+        help="Fração final dos passos em decaimento no WSD (padrão 0.2).",
+    )
+    parser.add_argument(
+        "--sampling",
+        type=str,
+        default=None,
+        choices=["random", "epoch"],
+        help="Sobrescreve train.sampling (epoch = sem reposição, cada token 1x por época).",
+    )
     args = parser.parse_args()
 
     raw_cfg = load_config(args.config)
@@ -58,6 +78,13 @@ def main() -> None:
         train_cfg.dtype = args.dtype
     if args.compile:
         train_cfg.compile_model = True
+    if args.lr_schedule is not None:
+        train_cfg.lr_schedule = args.lr_schedule
+    if args.decay_fraction is not None:
+        train_cfg.decay_fraction = args.decay_fraction
+    if args.sampling is not None:
+        train_cfg.sampling = args.sampling
+    train_cfg.__post_init__()
 
     seed_everything(train_cfg.seed)
 

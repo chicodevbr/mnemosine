@@ -12,10 +12,10 @@ from typing import Any
 import numpy as np
 import torch
 
-from mnemosine.data import TokenMemmapDataset
+from mnemosine.data import EpochBlockSampler, TokenMemmapDataset
 from mnemosine.model import MnemosineLM
 from mnemosine.train.checkpoint import load_checkpoint, save_checkpoint
-from mnemosine.train.optim import configure_optimizer, get_cosine_lr
+from mnemosine.train.optim import configure_optimizer, get_lr, wsd_decay_start
 from mnemosine.utils import ExperimentLogger, get_device
 
 
@@ -39,6 +39,18 @@ class TrainConfig:
     grad_clip: float = 1.0
     seed: int = 42
     compile_model: bool = False
+    # "cosine" (padrão histórico) ou "wsd" (Warmup-Stable-Decay, permite estender o treino)
+    lr_schedule: str = "cosine"
+    # Fração final dos passos usada no decaimento do WSD (ignorada no cosseno)
+    decay_fraction: float = 0.2
+    # "random" (janelas com reposição, padrão histórico) ou "epoch" (sem reposição)
+    sampling: str = "random"
+
+    def __post_init__(self) -> None:
+        if self.lr_schedule not in {"cosine", "wsd"}:
+            raise ValueError(f"lr_schedule inválido: {self.lr_schedule!r}")
+        if self.sampling not in {"random", "epoch"}:
+            raise ValueError(f"sampling inválido: {self.sampling!r}")
 
     @classmethod
     def from_experiment_config(cls, cfg: dict[str, Any]) -> TrainConfig:
@@ -61,6 +73,9 @@ class TrainConfig:
             weight_decay=float(train_cfg.get("weight_decay", 0.1)),
             grad_clip=float(train_cfg.get("grad_clip", 1.0)),
             compile_model=bool(train_cfg.get("compile_model", False)),
+            lr_schedule=str(train_cfg.get("lr_schedule", "cosine")),
+            decay_fraction=float(train_cfg.get("decay_fraction", 0.2)),
+            sampling=str(train_cfg.get("sampling", "random")),
         )
 
 
@@ -180,37 +195,68 @@ class Pretrainer:
         tokens_per_step = cfg.batch_size * cfg.grad_accum_steps * raw_model.config.context_length
         self.model.train()
 
+        sampler = (
+            EpochBlockSampler(self.train_dataset, seed=cfg.seed)
+            if cfg.sampling == "epoch"
+            else None
+        )
+        decay_start = (
+            wsd_decay_start(cfg.warmup_steps, cfg.max_steps, cfg.decay_fraction)
+            if cfg.lr_schedule == "wsd"
+            else None
+        )
+
         last_train_loss = float("nan")
         last_val_metrics = {"val_loss": float("nan"), "val_ppl": float("nan")}
         t_window = time.perf_counter()
         steps_in_window = 0
 
         for step in range(self.start_step, cfg.max_steps):
-            lr = get_cosine_lr(
+            # Fim da fase estável do WSD: guarda o checkpoint "estendível" antes do
+            # decaimento. Para treinar mais tokens depois, retome deste arquivo com
+            # um max_steps maior (o LR continua no platô até o novo decaimento).
+            if decay_start is not None and step == decay_start and step > 0:
+                save_checkpoint(
+                    path=self.output_dir / "stable.pt",
+                    model=self.model,
+                    optimizer=self.optimizer,
+                    step=step,
+                    best_val_loss=self.best_val_loss,
+                )
+
+            lr = get_lr(
+                cfg.lr_schedule,
                 step=step,
                 max_lr=cfg.learning_rate,
                 min_lr=cfg.min_lr,
                 warmup_steps=cfg.warmup_steps,
                 max_steps=cfg.max_steps,
+                decay_fraction=cfg.decay_fraction,
             )
             for group in self.optimizer.param_groups:
                 group["lr"] = lr
 
             self.optimizer.zero_grad(set_to_none=True)
-            accum_loss = 0.0
+            # Acumula no device: um único .item() por passo (não um por micro-lote),
+            # evitando sincronizar a GPU grad_accum_steps vezes a cada passo.
+            accum_loss = torch.zeros((), device=self.device)
 
-            for _ in range(cfg.grad_accum_steps):
-                x, y = self.train_dataset.sample_batch(
-                    batch_size=cfg.batch_size,
-                    device=self.device,
-                    rng=rng,
-                )
+            for micro in range(cfg.grad_accum_steps):
+                if sampler is not None:
+                    first = (step * cfg.grad_accum_steps + micro) * cfg.batch_size
+                    x, y = sampler.batch(first, cfg.batch_size, self.device)
+                else:
+                    x, y = self.train_dataset.sample_batch(
+                        batch_size=cfg.batch_size,
+                        device=self.device,
+                        rng=rng,
+                    )
                 with autocast_ctx:
                     out = self.model(x, targets=y)
                     assert out.loss is not None
                     scaled_loss = out.loss / cfg.grad_accum_steps
 
-                accum_loss += float(out.loss.item()) / cfg.grad_accum_steps
+                accum_loss += out.loss.detach().float() / cfg.grad_accum_steps
                 if use_scaler:
                     scaler.scale(scaled_loss).backward()
                 else:
@@ -229,7 +275,7 @@ class Pretrainer:
             else:
                 self.optimizer.step()
 
-            last_train_loss = accum_loss
+            last_train_loss = float(accum_loss.item())
             steps_in_window += 1
             completed_step = step + 1
 
@@ -247,15 +293,16 @@ class Pretrainer:
             if is_log_step:
                 elapsed = max(1e-6, time.perf_counter() - t_window)
                 tok_per_sec = (steps_in_window * tokens_per_step) / elapsed
-                self.logger.log(
-                    step=completed_step,
-                    metrics={
-                        "train_loss": round(last_train_loss, 5),
-                        "lr": lr,
-                        "grad_norm": round(grad_norm, 4),
-                        "tok_per_sec": round(tok_per_sec, 1),
-                    },
-                )
+                log_metrics: dict[str, float] = {
+                    "train_loss": round(last_train_loss, 5),
+                    "lr": lr,
+                    "grad_norm": round(grad_norm, 4),
+                    "tok_per_sec": round(tok_per_sec, 1),
+                }
+                if sampler is not None:
+                    samples_done = completed_step * cfg.grad_accum_steps * cfg.batch_size
+                    log_metrics["epoch"] = round(sampler.epoch_of(samples_done), 4)
+                self.logger.log(step=completed_step, metrics=log_metrics)
                 if verbose:
                     print(
                         f"step {completed_step:5d}/{cfg.max_steps} | "
