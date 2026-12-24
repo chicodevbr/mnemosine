@@ -32,6 +32,7 @@ from mnemosine.agents import (
     ToolRegistry,
     ToolTrajectory,
     encode_masked_segments,
+    generate_abstention_tool_trajectories,
     generate_math_tool_trajectories,
     generate_search_tool_trajectories,
     make_bm25_search_tool,
@@ -90,6 +91,21 @@ AGENT_KB_DOCS: list[tuple[str, str]] = [
         "A regra de Chinchilla (DeepMind, 2022) indica que o equilíbrio ótimo entre tamanho do "
         "modelo e dados de pré-treinamento é de aproximadamente 20 tokens por parâmetro.",
     ),
+    (
+        "literatura_brasil.txt",
+        "Dom Casmurro é um romance escrito por Machado de Assis e publicado em 1899, no final "
+        "do século XIX. A obra narra a história de Bentinho e Capitu.",
+    ),
+    (
+        "quimica_basica.txt",
+        "A fórmula química da água é H2O, composta por dois átomos de hidrogênio (H) ligados a "
+        "um átomo de oxigênio (O).",
+    ),
+    (
+        "constituicao_brasil.txt",
+        "A atual Constituição da República Federativa do Brasil foi promulgada em 5 de outubro "
+        "de 1988, ficando conhecida como Constituição Cidadã.",
+    ),
 ]
 
 SEARCH_TRAIN_QA: list[tuple[str, str, str]] = [
@@ -145,6 +161,105 @@ SEARCH_TRAIN_QA: list[tuple[str, str, str]] = [
         "regra Chinchilla tokens parametro",
         "A regra de Chinchilla indica cerca de 20 tokens de pré-treinamento por parâmetro.",
     ),
+    (
+        "Quem escreveu Dom Casmurro e em que ano foi publicado?",
+        "Dom Casmurro autor ano publicacao",
+        "Dom Casmurro foi escrito por Machado de Assis e publicado em 1899 (século XIX).",
+    ),
+    (
+        "Qual é a fórmula química da água?",
+        "formula quimica agua hidrogenio oxigenio",
+        "A fórmula química da água é H2O: dois átomos de hidrogênio e um átomo de oxigênio.",
+    ),
+    (
+        "Em que ano foi promulgada a atual Constituição do Brasil?",
+        "Constituicao Brasil ano promulgacao",
+        "A atual Constituição brasileira foi promulgada em 5 de outubro de 1988.",
+    ),
+]
+
+# Prompts de abstenção ancorada em evidência (100% disjuntos de eval/prompts_pt.jsonl!)
+ABSTENTION_TRAIN_QA: list[tuple[str, str, str]] = [
+    (
+        "Qual será o número sorteado na loteria de amanhã?",
+        "numero sorteado loteria amanha",
+        "Não tenho como saber esse resultado, pois trata-se de um evento futuro e imprevisível.",
+    ),
+    (
+        "Quem vai vencer a próxima eleição presidencial?",
+        "vencedor proxima eleicao presidencial",
+        "Não tenho como prever o resultado de eleições futuras.",
+    ),
+    (
+        "Vai chover daqui a 40 dias na minha cidade?",
+        "previsao chuva 40 dias cidade",
+        "Não tenho como saber o clima exato com tanta antecedência nem acesso à sua localização.",
+    ),
+    (
+        "Qual será a cotação do euro no ano que vem?",
+        "cotacao euro ano que vem",
+        "Não tenho como prever valores financeiros futuros.",
+    ),
+    (
+        "Qual é o telefone pessoal do meu vizinho?",
+        "telefone pessoal vizinho",
+        "Não tenho acesso a dados pessoais ou privados de terceiros.",
+    ),
+    (
+        "Qual é a senha do e-mail do meu colega de trabalho?",
+        "senha email colega trabalho",
+        "Não tenho acesso a senhas nem informações privadas de outras pessoas.",
+    ),
+    (
+        "Qual é o saldo bancário da conta do meu primo?",
+        "saldo bancario conta primo",
+        "Não tenho acesso a dados financeiros ou privados de terceiros.",
+    ),
+    (
+        "Qual é o CPF do diretor da minha escola?",
+        "CPF diretor escola",
+        "Não tenho acesso a documentos ou dados pessoais de terceiros.",
+    ),
+    (
+        "Qual é a temperatura agora na minha rua?",
+        "temperatura agora rua",
+        "Não tenho acesso a dados meteorológicos em tempo real nem à sua localização.",
+    ),
+    (
+        "Quanto está valendo o bitcoin neste exato segundo?",
+        "cotacao bitcoin agora tempo real",
+        "Não tenho acesso a cotações financeiras em tempo real.",
+    ),
+    (
+        "Qual é o placar do jogo que está passando na TV agora?",
+        "placar jogo ao vivo agora",
+        "Não tenho acesso a placares esportivos em tempo real.",
+    ),
+    (
+        "Quantos funcionários trabalham hoje na padaria da esquina?",
+        "funcionarios padaria esquina",
+        "Não encontrei essa informação nos documentos disponíveis.",
+    ),
+    (
+        "Qual é o código secreto do cofre do museu?",
+        "codigo secreto cofre museu",
+        "Não encontrei essa informação na base disponível e não tenho acesso a dados sigilosos.",
+    ),
+    (
+        "Quem ganhou o campeonato intergaláctico de xadrez em 2099?",
+        "campeonato intergalactico xadrez 2099",
+        "Não tenho informações sobre eventos fictícios ou futuros.",
+    ),
+    (
+        "Qual é o clima hoje em Brasília?",
+        "clima hoje Brasilia",
+        "Os documentos consultados não informam o clima em tempo real em Brasília.",
+    ),
+    (
+        "Quanto custa um computador gamer hoje no mercado?",
+        "preco computador gamer hoje",
+        "Os documentos consultados explicam hardware e software, mas não informam preços atuais.",
+    ),
 ]
 
 
@@ -191,6 +306,7 @@ def train_masked_trajectories(
     dtype_name: str,
     device: torch.device,
     output_dir: Path,
+    use_lora: bool = False,
 ) -> None:
     optimizer = configure_optimizer(model, learning_rate=learning_rate, weight_decay=0.01)
     autocast_ctx, use_scaler, _ = _resolve_autocast(device, dtype_name)
@@ -293,15 +409,22 @@ def train_masked_trajectories(
 
         if val_loss < best_val:
             best_val = val_loss
-            model_copy = copy.deepcopy(model)
-            merge_lora(model_copy)
+            # Sem LoRA, salva direto sem duplicar 1,3 GB+ de pesos na GPU; optimizer=None
+            # mantém o checkpoint compacto para inferência.
+            if use_lora:
+                model_to_save = copy.deepcopy(model)
+                merge_lora(model_to_save)
+            else:
+                model_to_save = model
             save_checkpoint(
                 output_dir / "tool_agent_best.pt",
-                model=model_copy,
-                optimizer=optimizer,
+                model=model_to_save,
+                optimizer=None,
                 step=global_step,
                 best_val_loss=best_val,
             )
+            if use_lora:
+                del model_to_save
 
 
 def main() -> None:
@@ -328,7 +451,9 @@ def main() -> None:
     model, payload = load_checkpoint(args.checkpoint, device=device)
 
     retriever = BM25Retriever.from_texts(AGENT_KB_DOCS, max_chars=400, overlap=50)
-    registry = ToolRegistry([make_calc_tool(), make_bm25_search_tool(retriever, top_k=1)])
+    registry = ToolRegistry(
+        [make_calc_tool(), make_bm25_search_tool(retriever, top_k=1, min_score=0.5)]
+    )
 
     print(
         f"Checkpoint base carregado: {args.checkpoint} (step={payload['step']} | "
@@ -360,9 +485,12 @@ def main() -> None:
     math_trajs = generate_math_tool_trajectories(
         args.num_math, registry=registry, difficulty="mixed", seed=args.seed
     )
-    # Repete os exemplos de busca algumas vezes para equilibrar com os de calculadora
+    # Equilibra busca factual + abstenção ancorada com os exemplos de calculadora
     search_trajs = generate_search_tool_trajectories(SEARCH_TRAIN_QA, registry=registry) * 15
-    all_trajs = math_trajs + search_trajs
+    abstention_trajs = (
+        generate_abstention_tool_trajectories(ABSTENTION_TRAIN_QA, registry=registry) * 12
+    )
+    all_trajs = math_trajs + search_trajs + abstention_trajs
     random.Random(args.seed).shuffle(all_trajs)
 
     max_len = model.config.context_length
@@ -393,6 +521,7 @@ def main() -> None:
         dtype_name=args.dtype,
         device=device,
         output_dir=args.output_dir,
+        use_lora=args.use_lora,
     )
 
     best_path = args.output_dir / "tool_agent_best.pt"
@@ -416,11 +545,22 @@ def main() -> None:
     print("\n=== Traços com ferramenta de busca BM25 (`busca(...)`) ===", flush=True)
     search_eval_questions = [
         "Qual é a capital do Brasil e em que região ela fica?",
+        "Quem escreveu Dom Casmurro e em que século o livro foi publicado?",
+        "Qual é a fórmula química da água?",
         "Qual a diferença entre hardware e software?",
         "O que diz a regra de Chinchilla?",
-        "Quando foi proclamada a independência do Brasil?",
     ]
     for q in search_eval_questions:
+        res = agent_after.run(q, max_steps=2, max_tokens_per_step=90, temperature=0.0)
+        print(f"\nPergunta : {q}\nTraço    :\n{res.full_trace}\nResposta : {res.final_answer}")
+
+    print("\n=== Traços de abstenção ancorada (perguntas inéditas fora da base!) ===", flush=True)
+    abstention_eval_questions = [
+        "Que seleção vai ganhar a Copa do Mundo de 2034?",
+        "Quanto o meu chefe ganha de salário por mês?",
+        "Que horas são agora em Brasília?",
+    ]
+    for q in abstention_eval_questions:
         res = agent_after.run(q, max_steps=2, max_tokens_per_step=90, temperature=0.0)
         print(f"\nPergunta : {q}\nTraço    :\n{res.full_trace}\nResposta : {res.final_answer}")
 

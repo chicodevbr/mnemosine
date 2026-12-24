@@ -32,6 +32,15 @@ _TOOL_CALL_RE = re.compile(
     flags=re.DOTALL,
 )
 
+# Guardrail de entrada: remove tags de controle do protocolo para evitar prompt injection
+_PROTOCOL_TAG_RE = re.compile(r"</?\s*(?:tool|obs|resposta)\s*>", flags=re.IGNORECASE)
+
+
+def sanitize_user_question(question: str) -> str:
+    """Remove tags `<tool>`, `<obs>` e `<resposta>` de entradas do usuário (guardrail)."""
+    cleaned = _PROTOCOL_TAG_RE.sub("", question)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
 
 def _eval_ast_node(node: ast.AST) -> float:
     if isinstance(node, ast.Expression):
@@ -142,11 +151,19 @@ def make_calc_tool() -> Tool:
     )
 
 
-def make_bm25_search_tool(retriever: BM25Retriever, top_k: int = 1) -> Tool:
+def make_bm25_search_tool(
+    retriever: BM25Retriever,
+    top_k: int = 1,
+    min_score: float = 0.0,
+) -> Tool:
     """Expõe o nosso `BM25Retriever` como ferramenta `busca(consulta)` para o agente."""
 
     def _search(query: str) -> str:
-        hits = retriever.search(query, top_k=top_k)
+        hits = [
+            (chunk, score)
+            for chunk, score in retriever.search(query, top_k=top_k)
+            if score >= min_score
+        ]
         if not hits:
             return "Nenhum documento relevante encontrado."
         return " | ".join(f"[{chunk.source}] {chunk.text}" for chunk, _ in hits)

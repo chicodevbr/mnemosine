@@ -182,7 +182,7 @@ mnemosine/
 │   ├── agents/                          # ToolRegistry, calc AST, busca BM25, <obs> masking e ToolAgent
 │   └── utils.py                         # Seeds, device auto-detect, YAML e logging
 ├── scripts/                             # CLIs completos (pretrain, sft, dpo, grpo, distill, rag, tool agent)
-├── notebooks/                           # 10 notebooks prontos para Google Colab (T4 / L4 / A100)
+├── notebooks/                           # 11 notebooks prontos para Google Colab (T4 / L4 / A100)
 └── tests/                               # Suíte de testes automatizados (pytest)
 ```
 
@@ -202,6 +202,7 @@ mnemosine/
 | [`colab_qwen_rag_distill.ipynb`](notebooks/colab_qwen_rag_distill.ipynb) | RAG BM25 com `Qwen2.5-3B-Instruct` + Destilação Professor → Aluno (`Mnemosine 123M`) | T4 / L4 |
 | [`colab_grpo_reasoning.ipynb`](notebooks/colab_grpo_reasoning.ipynb) | RLVR / **GRPO (estilo DeepSeek-R1)** do zero em PT-BR (`Qwen2.5-1.5B` e `Mnemosine 123M`) | T4 / L4 |
 | [`colab_tool_calling_agent.ipynb`](notebooks/colab_tool_calling_agent.ipynb) | **Tool Calling & Agente Multi-Step** (`calc` AST + `busca` BM25 + `<obs>` loss masking) no 123M | T4 / L4 |
+| [`colab_tool_calling_350m.ipynb`](notebooks/colab_tool_calling_350m.ipynb) | **Agente Mnemosine 332M** (`calc` multi-step/desconto + `busca` BM25 + abstenção ancorada + guardrail anti-injection) | L4 / A100 / T4 |
 
 ---
 

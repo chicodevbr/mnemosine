@@ -4,6 +4,7 @@ from mnemosine.agents.dataset import (
     ToolTrajectory,
     build_tool_prompt,
     encode_masked_segments,
+    generate_abstention_tool_trajectories,
     generate_math_tool_trajectories,
     generate_search_tool_trajectories,
 )
@@ -15,12 +16,14 @@ from mnemosine.agents.tools import (
     make_calc_tool,
     parse_tool_call,
     safe_calc,
+    sanitize_user_question,
 )
 
 __all__ = [
     "Tool",
     "ToolRegistry",
     "safe_calc",
+    "sanitize_user_question",
     "parse_tool_call",
     "make_calc_tool",
     "make_bm25_search_tool",
@@ -29,6 +32,7 @@ __all__ = [
     "encode_masked_segments",
     "generate_math_tool_trajectories",
     "generate_search_tool_trajectories",
+    "generate_abstention_tool_trajectories",
     "AgentStep",
     "AgentResult",
     "ToolAgent",

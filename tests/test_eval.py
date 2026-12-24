@@ -121,6 +121,7 @@ def test_resolve_autocast_cpu_stays_float32() -> None:
         "colab_qwen_rag_distill.ipynb",
         "colab_grpo_reasoning.ipynb",
         "colab_tool_calling_agent.ipynb",
+        "colab_tool_calling_350m.ipynb",
     ],
 )
 def test_colab_notebook_is_valid_nbformat(notebook_name: str) -> None:
