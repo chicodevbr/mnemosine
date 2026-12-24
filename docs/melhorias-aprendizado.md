@@ -106,13 +106,14 @@ Receita barata e alinhada ao princípio "código orquestra, IA só julga":
 
 ## 6. Validação maior e fixa (proposta)
 
-`val.bin` tem ~204k tokens, e `evaluate_model` sorteia 20×16 janelas
-sobrepostas dele. A diferença entre as duas medidas do 332M (2,6550 contra
+No 332M o `val.bin` já tem 31,5M tokens (42.434 documentos), mas o `evaluate.py`
+usa `max_blocks=200` (~204k tokens) e `evaluate_model` no loop sorteia 20×16
+janelas aleatórias dele. A diferença entre as duas medidas do 332M (2,6550 contra
 2,6967 no loop) mostra o tamanho do ruído, e é com essa medida que o `best.pt`
 é escolhido. Sugestão:
 
-- `val.bin` com 5–10M tokens (o split por documento já existe, basta subir `val_fraction`);
 - no loop, avaliar blocos **fixos e não sobrepostos** (`val_dataset[i]`), não janelas sorteadas;
+- aumentar `max_blocks` no `evaluate.py` quando houver `val.bin` grande;
 - registrar BPB no loop também (bytes por token do `val.bin`), porque é a única
   métrica comparável entre tokenizadores.
 
