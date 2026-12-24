@@ -235,3 +235,16 @@ def test_load_checkpoint_rejects_arbitrary_pickled_objects(tmp_path: Path) -> No
     )
     with pytest.raises(Exception, match="(?i)weights_only|unpickl"):
         load_checkpoint(malicioso, device="cpu")
+
+
+def test_save_checkpoint_without_optimizer_is_loadable(tmp_path: Path) -> None:
+    from mnemosine.train import save_checkpoint
+
+    model_cfg, _, _ = _cenario_minimo(tmp_path)
+    model = MnemosineLM(model_cfg)
+    ckpt = tmp_path / "weights_only.pt"
+    save_checkpoint(ckpt, model=model, optimizer=None, step=7, best_val_loss=0.12)
+    loaded, payload = load_checkpoint(ckpt, device="cpu")
+    assert payload["step"] == 7
+    assert "optimizer_state_dict" not in payload
+    assert loaded.count_parameters() == model.count_parameters()

@@ -15,12 +15,12 @@ from mnemosine.model import MnemosineLM, ModelConfig
 def save_checkpoint(
     path: str | Path,
     model: MnemosineLM,
-    optimizer: torch.optim.Optimizer,
+    optimizer: torch.optim.Optimizer | None,
     step: int,
     best_val_loss: float | None = None,
     extra: dict[str, Any] | None = None,
 ) -> None:
-    """Salva pesos do modelo, estado do otimizador e configuração arquitetural."""
+    """Salva pesos do modelo, estado opcional do otimizador e configuração arquitetural."""
     # Desembrulha caso o modelo tenha passado por torch.compile()
     raw_model: MnemosineLM = getattr(model, "_orig_mod", model)
     out_path = Path(path)
@@ -30,8 +30,9 @@ def save_checkpoint(
         "best_val_loss": best_val_loss,
         "model_config": asdict(raw_model.config),
         "model_state_dict": raw_model.state_dict(),
-        "optimizer_state_dict": optimizer.state_dict(),
     }
+    if optimizer is not None:
+        payload["optimizer_state_dict"] = optimizer.state_dict()
     if extra:
         payload["extra"] = extra
 
