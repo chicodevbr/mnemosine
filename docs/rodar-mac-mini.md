@@ -127,10 +127,16 @@ A partir desta versão, tanto `scripts/agent_chat.py` quanto `spaces/mnemosine/a
 1. **Kernel C++ INT8 nativo do PyTorch (`x86`/`fbgemm` ou `qnnpack`)**: desempacota o `tool_agent_int8.pt` bloco a bloco e executa a multiplicação matricial direto em C++ INT8 (~**10×–20× mais rápido** que desquantizar a cada token; funciona até em Intel antigo sem AVX2 via `qnnpack`).
 2. **Reaproveitamento do KV-Cache entre turnos `<tool>` / `<obs>`**: o agente não recalcula o prompt inteiro após cada chamada de ferramenta.
 
-Para atualizar no Mac mini e testar o ganho de velocidade:
+Para atualizar no Mac mini, validar os testes e medir o novo tempo de resposta:
 
 ```bash
 git pull
+uv run pytest tests/test_quant.py tests/test_agents.py
+```
+
+Teste de latência com o motor C++ INT8 automático (`--cpu-backend auto`):
+
+```bash
 uv run python scripts/agent_chat.py \
     --checkpoint runs/332m/tool_agent_int8.pt \
     --tokenizer runs/332m/tokenizer.json \
@@ -140,7 +146,20 @@ uv run python scripts/agent_chat.py \
         "Qual é a capital do Brasil e em que região ela fica?"
 ```
 
-> **Quer testar outro modo manualmente?** Use `--cpu-backend qnnpack`, `--cpu-backend fp32` (desempacota 1,3 GB na RAM) ou `--cpu-backend none`. Na interface web, defina `MNEMOSINE_CPU_BACKEND=qnnpack` (ou `fp32`).
+*(Opcional)* Comparar com `fp32` desempacotado na RAM (~1,3 GB de RAM, ideal para ver qual é mais rápido no seu i5):
+
+```bash
+uv run python scripts/agent_chat.py \
+    --checkpoint runs/332m/tool_agent_int8.pt \
+    --tokenizer runs/332m/tokenizer.json \
+    --cpu-backend fp32 \
+    --show-trace \
+    --prompts \
+        "Um livro custa 48 reais e está com 25% de desconto. Quanto pago?" \
+        "Qual é a capital do Brasil e em que região ela fica?"
+```
+
+> Na interface web (`spaces/mnemosine/app.py`), o modo `auto` já vem ligado por padrão; se preferir forçar outro modo, passe `MNEMOSINE_CPU_BACKEND=qnnpack` ou `MNEMOSINE_CPU_BACKEND=fp32`.
 
 ---
 
