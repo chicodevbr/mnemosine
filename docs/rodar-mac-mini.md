@@ -120,6 +120,24 @@ Em **Preferências do Sistema → Economizador de Energia**:
 
 ---
 
+## Teste de aceleração em C++ (`llama.cpp` / GGUF)
+
+Para verificar se o Mac mini consegue rodar inferência em C++ nativo (`llama.cpp` em Q4/Q8 — ~5–10× mais rápido na CPU), rode estes 3 comandos dentro da pasta `mnemosine`:
+
+```bash
+# 1. Verificar compilador C++ e CMake
+clang++ --version 2>/dev/null | head -n 1 || echo "SEM clang++"
+cmake --version 2>/dev/null | head -n 1 || echo "SEM cmake"
+
+# 2. Verificar instruções SIMD da CPU (AVX / AVX2)
+sysctl -n machdep.cpu.features machdep.cpu.leaf7_features 2>/dev/null
+
+# 3. Testar se `llama-cpp-python` instala e importa no Catalina
+uv run --with llama-cpp-python python -c "import llama_cpp; print('llama-cpp-python OK:', llama_cpp.__version__)"
+```
+
+---
+
 ## Plano B (se o macOS Catalina bloquear Python/PyTorch)
 
 Como o Mac mini está parado, instalar **Ubuntu Server 24.04 LTS** nele transforma esse
