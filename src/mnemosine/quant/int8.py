@@ -13,6 +13,8 @@ Esquema por canal de saída (per-output-channel symmetric quantization):
 from __future__ import annotations
 
 import os
+import platform
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -160,7 +162,7 @@ def quantize_model_int8(
 
 
 def model_memory_bytes(model: nn.Module) -> int:
-    """Calcula a memória real ocupada por parâmetros e buffers únicos (respeita weight tying)."""
+    """Calcula a memória real ocupada por parâmetros, buffers e pesos empacotados INT8."""
     seen: set[int] = set()
     total = 0
     for tensor in list(model.parameters()) + list(model.buffers()):
@@ -169,7 +171,165 @@ def model_memory_bytes(model: nn.Module) -> int:
             continue
         seen.add(ptr)
         total += tensor.numel() * tensor.element_size()
+
+    # Camadas `torch.ao.nn.quantized.dynamic.Linear` guardam pesos em `_packed_params` (C++)
+    for module in model.modules():
+        if hasattr(module, "_packed_params") and hasattr(module, "in_features"):
+            in_f = int(getattr(module, "in_features", 0))
+            out_f = int(getattr(module, "out_features", 0))
+            # 1 byte/peso (qint8) + 4 bytes/canal para escala/zero_point
+            total += in_f * out_f + out_f * 4
     return total
+
+
+def cpu_supports_avx2() -> bool:
+    """Detecta se a CPU atual suporta AVX2 (evita erro em CPUs Intel antigas como Ivy Bridge)."""
+    machine = platform.machine().lower()
+    if machine not in {"x86_64", "amd64"}:
+        return False
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            res = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.leaf7_features"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            return "AVX2" in res.stdout.upper().split()
+        if system == "Linux":
+            cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore")
+            for line in cpuinfo.splitlines():
+                if line.lower().startswith("flags"):
+                    return "avx2" in line.lower().split()
+    except OSError:
+        return False
+    return False
+
+
+def _probe_quant_engine(engine: str) -> bool:
+    """Valida com uma camada linear minúscula se o motor quantizado do PyTorch funciona."""
+    if engine not in torch.backends.quantized.supported_engines:
+        return False
+    prev_engine = torch.backends.quantized.engine
+    try:
+        torch.backends.quantized.engine = engine
+        probe = nn.Sequential(nn.Linear(8, 8, bias=False)).eval()
+        qprobe = torch.ao.quantization.quantize_dynamic(probe, {nn.Linear}, dtype=torch.qint8)
+        with torch.no_grad():
+            _ = qprobe(torch.zeros(1, 8))
+        return True
+    except Exception:
+        torch.backends.quantized.engine = prev_engine
+        return False
+
+
+def select_cpu_quant_engine() -> str | None:
+    """Escolhe automaticamente o motor C++ INT8 mais rápido e seguro para a CPU atual.
+
+    - Intel/AMD com AVX2: prefere `x86` -> `fbgemm` -> `qnnpack` (~15-20x vs dequant Python).
+    - Intel antigo sem AVX2 (ex.: Mac mini 2012 Ivy Bridge) ou ARM64: usa `qnnpack` (~11x).
+    """
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64"} and cpu_supports_avx2():
+        candidates = ("x86", "fbgemm", "qnnpack")
+    else:
+        candidates = ("qnnpack",)
+    for engine in candidates:
+        if _probe_quant_engine(engine):
+            return engine
+    return None
+
+
+def _dequantize_linear_module(layer: Int8Linear) -> nn.Linear:
+    """Reconstrói um `nn.Linear` fp32 a partir de um `Int8Linear`."""
+    linear = nn.Linear(
+        layer.in_features,
+        layer.out_features,
+        bias=layer.bias is not None,
+    )
+    with torch.no_grad():
+        linear.weight.copy_(dequantize_tensor_int8(layer.weight_int8, layer.scale, torch.float32))
+        if layer.bias is not None and linear.bias is not None:
+            linear.bias.copy_(layer.bias.to(torch.float32))
+    return linear
+
+
+def _replace_int8_linear_with_fp32(module: nn.Module) -> int:
+    """Substitui recursivamente todo `Int8Linear` filho por `nn.Linear` fp32."""
+    replaced = 0
+    for name, child in list(module.named_children()):
+        if isinstance(child, Int8Linear):
+            setattr(module, name, _dequantize_linear_module(child))
+            replaced += 1
+        else:
+            replaced += _replace_int8_linear_with_fp32(child)
+    return replaced
+
+
+def optimize_for_cpu_inference(
+    model: MnemosineLM,
+    backend: str = "auto",
+) -> tuple[MnemosineLM, str]:
+    """Acelera inferência em CPU convertendo `Int8Linear`/`nn.Linear` para kernels C++ nativos.
+
+    Modos aceitos em `backend`:
+    - `"auto"` (padrão): escolhe `x86`/`fbgemm` (AVX2) ou `qnnpack` (sem AVX2/ARM); se nenhum
+      estiver disponível, desempacota para `fp32` em RAM (ainda ~5,5x mais rápido que dequant
+      token-a-token).
+    - `"x86"` / `"fbgemm"` / `"qnnpack"`: força o motor INT8 C++ correspondente do PyTorch.
+    - `"fp32"`: desempacota `Int8Linear` para `nn.Linear` fp32 na RAM (ideal p/ >= 4 GB RAM).
+    - `"none"`: mantém o modelo exatamente como carregado.
+
+    Converte bloco por bloco para manter o pico de RAM baixo (~450 MB no 332M).
+    """
+    valid = {"auto", "int8-native", "x86", "fbgemm", "qnnpack", "fp32", "none"}
+    if backend not in valid:
+        raise ValueError(f"cpu backend inválido: {backend!r}. Use um de {sorted(valid)}.")
+
+    if backend == "none":
+        return model, "none"
+
+    first_tensor = next(iter(model.parameters()), None)
+    if first_tensor is None:
+        first_tensor = next(iter(model.buffers()), None)
+    if first_tensor is not None and first_tensor.device.type != "cpu":
+        return model, f"skipped({first_tensor.device.type})"
+
+    model.eval()
+
+    if backend == "fp32":
+        _replace_int8_linear_with_fp32(model)
+        return model, "fp32-unpacked"
+
+    engine: str | None
+    if backend in {"auto", "int8-native"}:
+        engine = select_cpu_quant_engine()
+        if engine is None:
+            if backend == "int8-native":
+                raise RuntimeError("Nenhum motor INT8 nativo de CPU disponível neste PyTorch.")
+            _replace_int8_linear_with_fp32(model)
+            return model, "fp32-unpacked"
+    else:
+        if not _probe_quant_engine(backend):
+            raise RuntimeError(f"Motor quantizado {backend!r} não suportado nesta máquina.")
+        engine = backend
+
+    torch.backends.quantized.engine = engine
+
+    # Converte bloco a bloco para evitar pico de 1,33 GB em fp32 ao mesmo tempo
+    for block in model.blocks:
+        _replace_int8_linear_with_fp32(block)
+        torch.ao.quantization.quantize_dynamic(block, {nn.Linear}, dtype=torch.qint8, inplace=True)
+
+    # Por fim converte lm_head (único nn.Linear restante fora dos blocos)
+    if isinstance(model.lm_head, Int8Linear):
+        model.lm_head = _dequantize_linear_module(model.lm_head)
+    if isinstance(model.lm_head, nn.Linear):
+        torch.ao.quantization.quantize_dynamic(model, {nn.Linear}, dtype=torch.qint8, inplace=True)
+
+    return model, f"pytorch-{engine}"
 
 
 def save_int8_checkpoint(

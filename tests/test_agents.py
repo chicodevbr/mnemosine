@@ -220,3 +220,73 @@ def test_tool_abstention_train_set_does_not_leak_eval_suite() -> None:
     suite = {normalize_for_dedup(p.prompt_for("chat")) for p in filter_prompts(prompts, "chat")}
     train = {normalize_for_dedup(q) for q, _, _ in mod.ABSTENTION_TRAIN_QA}
     assert suite.isdisjoint(train)
+
+
+def test_tool_agent_kv_cache_reuse_matches_fresh_prefill() -> None:
+    """Garante que reaproveitar KV-Cache entre turnos produz saída idêntica ao prefill limpo."""
+    seed_everything(123)
+    corpus = (
+        "Usuário: Quanto é 6 + 4?\nAssistente: "
+        "<tool>calc(6+4)</tool>\n<obs>10</obs>\n<resposta>10"
+    )
+    tok = CharTokenizer.train(corpus)
+    cfg = ModelConfig(
+        vocab_size=tok.vocab_size,
+        context_length=128,
+        n_layers=2,
+        n_heads=2,
+        n_kv_heads=1,
+        d_model=16,
+        d_ff=32,
+    )
+    model = MnemosineLM(cfg).eval()
+    registry = ToolRegistry([make_calc_tool()])
+    agent = ToolAgent(model=model, tokenizer=tok, registry=registry, device=torch.device("cpu"))
+
+    turn1_prompt = tok.encode("Usuário: Quanto é 6 + 4?\nAssistente: ")
+    cache_state: dict[str, object] = {"ids": [], "kv_caches": None}
+
+    out1_cached = agent._generate_until_stop(
+        prompt_ids=turn1_prompt,
+        max_new_tokens=6,
+        temperature=0.0,
+        top_k=None,
+        top_p=None,
+        repetition_penalty=1.0,
+        cache_state=cache_state,
+    )
+    out1_fresh = agent._generate_until_stop(
+        prompt_ids=turn1_prompt,
+        max_new_tokens=6,
+        temperature=0.0,
+        top_k=None,
+        top_p=None,
+        repetition_penalty=1.0,
+        cache_state=None,
+    )
+    assert out1_cached == out1_fresh
+    assert cache_state["kv_caches"] is not None
+
+    # Turno 2 acrescenta a saída gerada + bloco <obs> preservando o prefixo comum
+    turn2_prompt = tok.encode(
+        "Usuário: Quanto é 6 + 4?\nAssistente: " + out1_cached + "\n<obs>10</obs>\n"
+    )
+    out2_cached = agent._generate_until_stop(
+        prompt_ids=turn2_prompt,
+        max_new_tokens=6,
+        temperature=0.0,
+        top_k=None,
+        top_p=None,
+        repetition_penalty=1.0,
+        cache_state=cache_state,
+    )
+    out2_fresh = agent._generate_until_stop(
+        prompt_ids=turn2_prompt,
+        max_new_tokens=6,
+        temperature=0.0,
+        top_k=None,
+        top_p=None,
+        repetition_penalty=1.0,
+        cache_state=None,
+    )
+    assert out2_cached == out2_fresh

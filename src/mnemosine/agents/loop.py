@@ -4,17 +4,31 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
 from mnemosine.agents.dataset import build_tool_prompt
 from mnemosine.agents.tools import ToolRegistry, parse_tool_call
 from mnemosine.model import MnemosineLM
+from mnemosine.model.attention import KVCache
 from mnemosine.model.transformer import _apply_repetition_penalty, _sample_next_token
 from mnemosine.posttrain.sft import format_chat_prompt
 from mnemosine.tokenizer.base import Tokenizer
 
 _FINAL_ANSWER_RE = re.compile(r"<resposta>(.*?)</resposta>", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _common_prefix_len(a: list[int], b: list[int]) -> int:
+    limit = min(len(a), len(b))
+    idx = 0
+    while idx < limit and a[idx] == b[idx]:
+        idx += 1
+    return idx
+
+
+def _slice_kv_caches(kv_caches: list[KVCache], length: int) -> list[KVCache]:
+    return [(k[:, :, :length, :], v[:, :, :length, :]) for k, v in kv_caches]
 
 
 @dataclass(frozen=True)
@@ -79,24 +93,51 @@ class ToolAgent:
         top_p: float | None,
         repetition_penalty: float,
         stop_strings: tuple[str, ...] = ("</tool>", "</resposta>"),
+        cache_state: dict[str, Any] | None = None,
     ) -> str:
-        """Gera incrementalmente com KV-Cache parando imediatamente ao emitir uma stop string."""
+        """Gera incrementalmente com KV-Cache (reutilizando prefixo entre turnos de ferramenta)."""
         self.model.eval()
         ctx_len = self.model.config.context_length
         eos_id = self.tokenizer.special_tokens.get("<|eos|>")
 
         cond_ids = prompt_ids[-ctx_len:]
         generated = torch.tensor([cond_ids], dtype=torch.long, device=self.device)
-        kv_caches = None
+        kv_caches: list[KVCache] | None = None
+        cached_ids: list[int] = []
+        pending_ids = cond_ids
+
+        # Reaproveita o maior prefixo comum já presente no KV-Cache de turnos anteriores
+        if cache_state is not None:
+            prev_kv = cache_state.get("kv_caches")
+            prev_ids = cache_state.get("ids") or []
+            if prev_kv is not None and len(cond_ids) <= ctx_len:
+                prefix_len = _common_prefix_len(prev_ids, cond_ids)
+                reuse_len = min(prefix_len, len(cond_ids) - 1)
+                if reuse_len > 0:
+                    kv_caches = _slice_kv_caches(prev_kv, reuse_len)
+                    cached_ids = list(cond_ids[:reuse_len])
+                    pending_ids = cond_ids[reuse_len:]
+
         new_ids: list[int] = []
 
-        for _ in range(max_new_tokens):
-            cache_len = kv_caches[0][0].shape[2] if kv_caches is not None else 0
-            if kv_caches is None or cache_len >= ctx_len:
-                out = self.model(generated[:, -ctx_len:], kv_caches=None, use_cache=True)
+        for step_idx in range(max_new_tokens):
+            if step_idx == 0:
+                chunk_tensor = torch.tensor([pending_ids], dtype=torch.long, device=self.device)
+                out = self.model(chunk_tensor, kv_caches=kv_caches, use_cache=True)
+                kv_caches = out.kv_caches
+                cached_ids = list(cond_ids)
             else:
-                out = self.model(generated[:, -1:], kv_caches=kv_caches, use_cache=True)
-            kv_caches = out.kv_caches
+                cache_len = kv_caches[0][0].shape[2] if kv_caches is not None else 0
+                if kv_caches is None or cache_len >= ctx_len:
+                    window = generated[:, -ctx_len:]
+                    out = self.model(window, kv_caches=None, use_cache=True)
+                    kv_caches = out.kv_caches
+                    cached_ids = window[0].tolist()
+                else:
+                    last_tok = generated[:, -1:]
+                    out = self.model(last_tok, kv_caches=kv_caches, use_cache=True)
+                    kv_caches = out.kv_caches
+                    cached_ids.append(int(last_tok[0, 0].item()))
 
             logits = _apply_repetition_penalty(
                 out.logits[:, -1, :],
@@ -117,8 +158,14 @@ class ToolAgent:
             for stop in stop_strings:
                 idx = decoded.find(stop)
                 if idx != -1:
+                    if cache_state is not None:
+                        cache_state["kv_caches"] = kv_caches
+                        cache_state["ids"] = cached_ids
                     return decoded[: idx + len(stop)]
 
+        if cache_state is not None:
+            cache_state["kv_caches"] = kv_caches
+            cache_state["ids"] = cached_ids
         return self.tokenizer.decode(new_ids, skip_special_tokens=True)
 
     def run(
@@ -135,6 +182,7 @@ class ToolAgent:
         running_context = format_chat_prompt(build_tool_prompt(question, self.registry))
         trace_parts: list[str] = []
         steps: list[AgentStep] = []
+        cache_state: dict[str, Any] = {"ids": [], "kv_caches": None}
 
         for _ in range(max_steps):
             prompt_ids = self.tokenizer.encode(running_context)
@@ -145,6 +193,7 @@ class ToolAgent:
                 top_k=top_k,
                 top_p=top_p,
                 repetition_penalty=repetition_penalty,
+                cache_state=cache_state,
             )
             trace_parts.append(chunk)
             running_context += chunk

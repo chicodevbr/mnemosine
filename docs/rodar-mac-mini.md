@@ -120,21 +120,47 @@ Em **Preferências do Sistema → Economizador de Energia**:
 
 ---
 
-## Teste de aceleração em C++ (`llama.cpp` / GGUF)
+## Aceleração em CPU (já ativa por padrão!)
 
-Para verificar se o Mac mini consegue rodar inferência em C++ nativo (`llama.cpp` em Q4/Q8 — ~5–10× mais rápido na CPU), rode estes 3 comandos dentro da pasta `mnemosine`:
+A partir desta versão, tanto `scripts/agent_chat.py` quanto `spaces/mnemosine/app.py` aplicam **duas otimizações automáticas sem nenhuma dependência extra** (`--cpu-backend auto`):
+
+1. **Kernel C++ INT8 nativo do PyTorch (`x86`/`fbgemm` ou `qnnpack`)**: desempacota o `tool_agent_int8.pt` bloco a bloco e executa a multiplicação matricial direto em C++ INT8 (~**10×–20× mais rápido** que desquantizar a cada token; funciona até em Intel antigo sem AVX2 via `qnnpack`).
+2. **Reaproveitamento do KV-Cache entre turnos `<tool>` / `<obs>`**: o agente não recalcula o prompt inteiro após cada chamada de ferramenta.
+
+Para atualizar no Mac mini e testar o ganho de velocidade:
 
 ```bash
-# 1. Verificar compilador C++ e CMake
+git pull
+uv run python scripts/agent_chat.py \
+    --checkpoint runs/332m/tool_agent_int8.pt \
+    --tokenizer runs/332m/tokenizer.json \
+    --show-trace \
+    --prompts \
+        "Um livro custa 48 reais e está com 25% de desconto. Quanto pago?" \
+        "Qual é a capital do Brasil e em que região ela fica?"
+```
+
+> **Quer testar outro modo manualmente?** Use `--cpu-backend qnnpack`, `--cpu-backend fp32` (desempacota 1,3 GB na RAM) ou `--cpu-backend none`. Na interface web, defina `MNEMOSINE_CPU_BACKEND=qnnpack` (ou `fp32`).
+
+---
+
+## Opcional: testar `llama.cpp` no Catalina (para futuro suporte GGUF / API)
+
+No macOS Catalina (10.15), a versão mais recente do `llama-cpp-python` (`0.3.x`) falha no CMake porque ativa Metal/SDK modernos por padrão. Para testar uma versão compatível **somente em CPU** (sem Metal):
+
+```bash
+# 1. Verificar compilador C++, CMake e instruções SIMD da CPU
 clang++ --version 2>/dev/null | head -n 1 || echo "SEM clang++"
 cmake --version 2>/dev/null | head -n 1 || echo "SEM cmake"
-
-# 2. Verificar instruções SIMD da CPU (AVX / AVX2)
 sysctl -n machdep.cpu.features machdep.cpu.leaf7_features 2>/dev/null
 
-# 3. Testar se `llama-cpp-python` instala e importa no Catalina
-uv run --with llama-cpp-python python -c "import llama_cpp; print('llama-cpp-python OK:', llama_cpp.__version__)"
+# 2. Tentar compilar llama-cpp-python 0.2.90 apenas para CPU (sem Metal)
+CMAKE_ARGS="-DGGML_METAL=OFF -DGGML_ACCELERATE=OFF" \
+uv run --with "llama-cpp-python==0.2.90" \
+    python -c "import llama_cpp; print('llama-cpp-python OK:', llama_cpp.__version__)"
 ```
+
+> Se o Xcode/SDK do Catalina ainda bloquear o build, o **Plano B (Ubuntu Server 24.04 LTS)** libera compilação nativa do `llama.cpp` mais recente, `llama-server` com API OpenAI, `agy` CLI e serviço `systemd` 24/7.
 
 ---
 

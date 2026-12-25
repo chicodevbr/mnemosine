@@ -22,7 +22,7 @@ from mnemosine.agents import (
     make_bm25_search_tool,
     make_calc_tool,
 )
-from mnemosine.quant import model_memory_bytes
+from mnemosine.quant import model_memory_bytes, optimize_for_cpu_inference
 from mnemosine.rag import BM25Retriever
 from mnemosine.tokenizer import BPETokenizer
 from mnemosine.train import load_checkpoint
@@ -305,11 +305,14 @@ def build_agent_runtime(
     ckpt_path: Path,
     tok_path: Path,
     extra_docs: list[tuple[str, str]] | None = None,
+    cpu_backend: str | None = None,
 ) -> tuple[ToolAgent, str]:
     """Carrega modelo + tokenizador e cria `ToolAgent` pronto para inferência."""
     device = get_device("auto")
     tokenizer = BPETokenizer.load(tok_path)
     model, payload = load_checkpoint(ckpt_path, device=device)
+    chosen_backend = cpu_backend or os.environ.get("MNEMOSINE_CPU_BACKEND", "auto")
+    model, active_backend = optimize_for_cpu_inference(model, backend=chosen_backend)
     docs = list(INITIAL_KB_DOCS) + list(extra_docs or [])
     retriever = BM25Retriever.from_texts(docs, max_chars=400, overlap=50)
     registry = ToolRegistry(
@@ -318,7 +321,7 @@ def build_agent_runtime(
     agent = ToolAgent(model=model, tokenizer=tokenizer, registry=registry, device=device)
     quant = payload.get("quantization") or "fp32"
     ram_mb = model_memory_bytes(model) / (1024**2)
-    info = f"{ckpt_path.name} · {quant} · {ram_mb:.0f} MB · {device}"
+    info = f"{ckpt_path.name} · {quant} ({active_backend}) · {ram_mb:.0f} MB · {device}"
     return agent, info
 
 

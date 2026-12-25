@@ -24,7 +24,7 @@ from mnemosine.agents import (
     make_bm25_search_tool,
     make_calc_tool,
 )
-from mnemosine.quant import model_memory_bytes
+from mnemosine.quant import model_memory_bytes, optimize_for_cpu_inference
 from mnemosine.rag import BM25Retriever
 from mnemosine.tokenizer import BPETokenizer, CharTokenizer, Tokenizer
 from mnemosine.train import load_checkpoint
@@ -115,6 +115,16 @@ def main() -> None:
     parser.add_argument("--prompts", nargs="*", default=None)
     parser.add_argument("--show-trace", action="store_true", help="Exibe traços <tool>/<obs>.")
     parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument(
+        "--cpu-backend",
+        type=str,
+        default="auto",
+        choices=("auto", "int8-native", "x86", "fbgemm", "qnnpack", "fp32", "none"),
+        help=(
+            "Aceleração em CPU: 'auto' usa kernel C++ INT8 do PyTorch (x86/fbgemm ou qnnpack) "
+            "para ~10-20x mais velocidade; 'fp32' desempacota na RAM; 'none' mantém original."
+        ),
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -122,6 +132,7 @@ def main() -> None:
     device = get_device(args.device)
     tokenizer = load_any_tokenizer(args.tokenizer)
     model, payload = load_checkpoint(args.checkpoint, device=device)
+    model, cpu_backend = optimize_for_cpu_inference(model, backend=args.cpu_backend)
 
     docs = load_kb_documents(args.docs)
     retriever = BM25Retriever.from_texts(docs, max_chars=400, overlap=50)
@@ -136,8 +147,8 @@ def main() -> None:
     quant_tag = payload.get("quantization") or "fp32"
     ram_mb = model_memory_bytes(model) / (1024**2)
     print(
-        f"Agente Mnemosine pronto ({args.checkpoint.name} | {quant_tag} | {ram_mb:.1f} MB | "
-        f"docs={len(docs)} | device={device})",
+        f"Agente Mnemosine pronto ({args.checkpoint.name} | {quant_tag} -> {cpu_backend} | "
+        f"{ram_mb:.1f} MB | docs={len(docs)} | device={device})",
         flush=True,
     )
 

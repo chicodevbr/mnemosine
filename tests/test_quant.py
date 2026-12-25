@@ -11,6 +11,7 @@ from mnemosine.quant import (
     dequantize_tensor_int8,
     load_int8_checkpoint,
     model_memory_bytes,
+    optimize_for_cpu_inference,
     quantize_model_int8,
     quantize_tensor_int8,
     save_int8_checkpoint,
@@ -145,3 +146,48 @@ def test_hf_space_app_format_helper_and_runtime_builder(tmp_path: Path) -> None:
     assert "int8_per_channel" in info
     assert "calc" in agent.registry.names
     assert "busca" in agent.registry.names
+
+
+def test_optimize_for_cpu_inference_converts_blocks_and_lm_head() -> None:
+    model = _tiny_model(tie_weights=True).eval()
+    x = torch.randint(0, 128, (1, 12))
+    with torch.no_grad():
+        fp32_logits = model(x).logits
+    fp32_bytes = model_memory_bytes(model)
+
+    quantize_model_int8(model, quantize_embeddings=True)
+
+    # Modo 'none' não altera camadas
+    same_model, tag_none = optimize_for_cpu_inference(model, backend="none")
+    assert tag_none == "none"
+    assert isinstance(same_model.lm_head, Int8Linear)
+
+    # Modo 'auto' deve ativar motor C++ INT8 do PyTorch (ou fp32 fallback) e converter lm_head
+    opt_model, tag_auto = optimize_for_cpu_inference(model, backend="auto")
+    assert tag_auto.startswith(("pytorch-", "fp32-"))
+    assert not isinstance(opt_model.lm_head, Int8Linear)
+    if tag_auto.startswith("pytorch-"):
+        assert hasattr(opt_model.lm_head, "_packed_params")
+        assert hasattr(opt_model.blocks[0].attn.q_proj, "_packed_params")
+        # Memória estimada deve continuar bem menor que fp32 e maior que apenas embeddings
+        opt_bytes = model_memory_bytes(opt_model)
+        assert fp32_bytes * 0.2 < opt_bytes < fp32_bytes * 0.7
+
+    with torch.no_grad():
+        opt_logits = opt_model(x).logits
+    cos_sim = F.cosine_similarity(
+        fp32_logits.reshape(-1), opt_logits.reshape(-1), dim=0
+    ).item()
+    assert cos_sim > 0.99
+
+    gen = opt_model.generate(x[:, :4], max_new_tokens=5, temperature=0.0, use_cache=True)
+    assert gen.shape == (1, 9)
+
+
+def test_optimize_for_cpu_inference_fp32_unpack() -> None:
+    model = _tiny_model(tie_weights=True).eval()
+    quantize_model_int8(model, quantize_embeddings=True)
+    opt_model, tag = optimize_for_cpu_inference(model, backend="fp32")
+    assert tag == "fp32-unpacked"
+    assert isinstance(opt_model.lm_head, torch.nn.Linear)
+    assert isinstance(opt_model.blocks[0].attn.q_proj, torch.nn.Linear)
