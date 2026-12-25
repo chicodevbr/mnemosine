@@ -32,3 +32,6 @@ runs/
 .DS_Store
 .vscode/
 .idea/
+
+# Configuração local do Mac mini (pode ter senha)
+deploy/macmini/mnemosine.env

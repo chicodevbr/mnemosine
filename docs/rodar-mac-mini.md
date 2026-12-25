@@ -47,7 +47,7 @@ uv run python -c "import torch; print('PyTorch OK:', torch.__version__)"
 uv run pytest tests/test_quant.py tests/test_agents.py
 ```
 
-Se aparecer **`PyTorch OK: 2.2.2`** e todos os **14 testes passarem**, o Catalina suportou tudo de primeira!
+Se aparecer **`PyTorch OK: 2.2.2`** e **todos os testes passarem**, o Catalina suportou tudo de primeira!
 
 > **Se o Catalina reclamar de versão do macOS (`dyld` / SDK 11+) no `torch 2.2.2`:**
 > Tente instalar o PyTorch 2.1.2 ou 2.0.1 manualmente na `.venv`:
@@ -91,10 +91,14 @@ Para conversar interativamente no terminal, rode o mesmo comando **sem** `--prom
 ### 4b. Subir o chat visual (dark mode mobile-first) na porta `7860`
 
 ```bash
-MNEMOSINE_CKPT=runs/332m/tool_agent_int8.pt \
-MNEMOSINE_TOKENIZER=runs/332m/tokenizer.json \
-uv run --with "gradio>=5,<6" python spaces/mnemosine/app.py
+./deploy/macmini/iniciar.sh
 ```
+
+O script usa `runs/332m/` por padrão, grava as notas que você indexar em
+`runs/332m/notas/` (elas voltam depois de reiniciar) e só aceita conexões do
+próprio Mac mini (`127.0.0.1`). Para mudar caminhos, backend ou senha, copie
+`deploy/macmini/mnemosine.env.exemplo` para `deploy/macmini/mnemosine.env`
+(esse arquivo fica fora do git).
 
 Abra no navegador do Mac mini: **`http://localhost:7860`**
 
@@ -106,12 +110,38 @@ Abra no navegador do Mac mini: **`http://localhost:7860`**
 
 ### Opção recomendada (privada): **Tailscale**
 1. Instale o **Tailscale** no Mac mini (https://tailscale.com/download/mac) e no seu **celular** (App Store / Play Store) usando a mesma conta.
-2. Veja o IP Tailscale do Mac mini (ex.: `100.x.y.z`) no ícone do Tailscale na barra superior.
-3. No navegador do celular (de qualquer lugar, até no 4G/5G!), abra:
-   ```text
-   http://100.x.y.z:7860
+   Confira na página de download se a versão atual ainda roda no Catalina; se não rodar, use a opção com senha abaixo ou o Plano B.
+2. Publique a interface só dentro da sua rede Tailscale, com HTTPS:
+   ```bash
+   tailscale serve --bg 7860
+   tailscale serve status   # mostra o endereço https://<nome-do-mac>.<sua-rede>.ts.net
    ```
+3. No navegador do celular (de qualquer lugar, até no 4G/5G!), abra o endereço `https://...ts.net` mostrado.
 4. Salve nos favoritos / *"Adicionar à Tela de Início"* para usar como um app nativo!
+
+> **Por que não abrir direto em `0.0.0.0:7860`?** Assim a interface fica aberta para
+> qualquer aparelho do Wi-Fi da casa, sem senha, inclusive para indexar notas que o
+> agente passa a usar como fonte. Se precisar abrir na rede, ligue a senha no
+> `deploy/macmini/mnemosine.env`:
+> ```bash
+> MNEMOSINE_HOST=0.0.0.0
+> MNEMOSINE_AUTH=usuario:senha-forte
+> ```
+
+### Subir sozinho ao ligar e voltar se cair (`launchd`)
+
+```bash
+mkdir -p ~/Library/LaunchAgents ~/Library/Logs
+sed -e "s#__REPO__#$PWD#g" -e "s#__HOME__#$HOME#g" deploy/macmini/com.mnemosine.app.plist \
+    > ~/Library/LaunchAgents/com.mnemosine.app.plist
+launchctl load -w ~/Library/LaunchAgents/com.mnemosine.app.plist
+tail -f ~/Library/Logs/mnemosine.log   # acompanhar (Ctrl+C sai do tail, o app continua)
+```
+
+Para parar: `launchctl unload -w ~/Library/LaunchAgents/com.mnemosine.app.plist`.
+Depois de um `git pull`, reinicie com `launchctl kickstart -k gui/$(id -u)/com.mnemosine.app`.
+O agente sobe quando o seu usuário entra; para voltar sozinho após falta de luz,
+ative também o login automático em **Preferências do Sistema → Usuários e Grupos**.
 
 ### Configuração de energia para rodar 24/7 no Mac mini
 Em **Preferências do Sistema → Economizador de Energia**:
@@ -124,7 +154,7 @@ Em **Preferências do Sistema → Economizador de Energia**:
 
 A partir desta versão, tanto `scripts/agent_chat.py` quanto `spaces/mnemosine/app.py` aplicam **duas otimizações automáticas sem nenhuma dependência extra** (`--cpu-backend auto`):
 
-1. **Kernel C++ INT8 nativo do PyTorch (`x86`/`fbgemm` ou `qnnpack`)**: desempacota o `tool_agent_int8.pt` bloco a bloco e executa a multiplicação matricial direto em C++ INT8 (~**10×–20× mais rápido** que desquantizar a cada token; funciona até em Intel antigo sem AVX2 via `qnnpack`).
+1. **Kernel C++ INT8 nativo do PyTorch (`x86`/`fbgemm` ou `qnnpack`)**: desempacota o `tool_agent_int8.pt` bloco a bloco e executa a multiplicação matricial direto em C++ INT8. Em CPU sem AVX2 (o Mac mini 2012), o `auto` usa `qnnpack`.
 2. **Reaproveitamento do KV-Cache entre turnos `<tool>` / `<obs>`**: o agente não recalcula o prompt inteiro após cada chamada de ferramenta.
 
 Para atualizar no Mac mini, validar os testes e medir o novo tempo de resposta:
@@ -160,6 +190,30 @@ uv run python scripts/agent_chat.py \
 ```
 
 > Na interface web (`spaces/mnemosine/app.py`), o modo `auto` já vem ligado por padrão; se preferir forçar outro modo, passe `MNEMOSINE_CPU_BACKEND=qnnpack` ou `MNEMOSINE_CPU_BACKEND=fp32`.
+
+### Qual backend é o mais rápido no *seu* Mac mini?
+
+O `auto` escolhe pelo tipo de CPU, sem medir. Medição feita num i5-5350U (Broadwell, com
+AVX2, 2 núcleos) com a arquitetura do 332M em INT8 e pesos aleatórios:
+
+| backend | prefill (200 tokens) | geração |
+|---|---:|---:|
+| `none` (desquantiza a cada token) | 3,19 s | 0,8 tok/s |
+| `fp32` | 2,98 s | 8,1 tok/s |
+| `x86` (INT8 C++) | **1,43 s** | **10,2 tok/s** |
+| `qnnpack` | 5,24 s | 7,8 tok/s |
+
+Nessa máquina, o `qnnpack` (que o `auto` escolhe sem AVX2) perdeu para o `fp32`. No
+Ivy Bridge do Mac mini o resultado pode ser outro, então meça lá:
+
+```bash
+uv run python scripts/bench_cpu_backend.py \
+    --checkpoint runs/332m/tool_agent_int8.pt \
+    --tokenizer runs/332m/tokenizer.json
+```
+
+O script imprime a linha pronta para pôr no `deploy/macmini/mnemosine.env`
+(ex.: `MNEMOSINE_CPU_BACKEND=fp32`). Com 16 GB de RAM, os ~1,3 GB do `fp32` não pesam.
 
 ---
 

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Agente do launchd que mantém o Mnemosine no ar no Mac mini.
+  Instalação (troque __REPO__ e __HOME__ pelos caminhos reais; veja docs/rodar-mac-mini.md):
+    sed -e "s#__REPO__#$PWD#g" -e "s#__HOME__#$HOME#g" deploy/macmini/com.mnemosine.app.plist \
+        > ~/Library/LaunchAgents/com.mnemosine.app.plist
+    launchctl load -w ~/Library/LaunchAgents/com.mnemosine.app.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.mnemosine.app</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__REPO__/deploy/macmini/iniciar.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__REPO__</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>__HOME__</string>
+        <key>PATH</key>
+        <string>__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <!-- Sobe no login e volta sozinho se o processo cair -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <!-- Espera 30 s entre reinícios para não entrar em laço se o modelo faltar -->
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/mnemosine.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/mnemosine.log</string>
+</dict>
+</plist>
