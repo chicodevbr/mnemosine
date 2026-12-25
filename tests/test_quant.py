@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -175,9 +176,7 @@ def test_optimize_for_cpu_inference_converts_blocks_and_lm_head() -> None:
 
     with torch.no_grad():
         opt_logits = opt_model(x).logits
-    cos_sim = F.cosine_similarity(
-        fp32_logits.reshape(-1), opt_logits.reshape(-1), dim=0
-    ).item()
+    cos_sim = F.cosine_similarity(fp32_logits.reshape(-1), opt_logits.reshape(-1), dim=0).item()
     assert cos_sim > 0.99
 
     gen = opt_model.generate(x[:, :4], max_new_tokens=5, temperature=0.0, use_cache=True)
@@ -191,3 +190,47 @@ def test_optimize_for_cpu_inference_fp32_unpack() -> None:
     assert tag == "fp32-unpacked"
     assert isinstance(opt_model.lm_head, torch.nn.Linear)
     assert isinstance(opt_model.blocks[0].attn.q_proj, torch.nn.Linear)
+
+
+def _load_space_app() -> Any:
+    import importlib.util
+
+    app_path = Path(__file__).resolve().parents[1] / "spaces" / "mnemosine" / "app.py"
+    spec = importlib.util.spec_from_file_location("mnemosine_space_app_helpers", app_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_space_app_auth_e_nome_de_nota_seguro() -> None:
+    mod = _load_space_app()
+    assert mod.parse_auth("chico:segredo:com:dois-pontos") == ("chico", "segredo:com:dois-pontos")
+    assert mod.parse_auth(None) is None
+    assert mod.parse_auth("") is None
+    assert mod.parse_auth("sem-senha") is None
+    assert mod.parse_auth(":senha") is None
+
+    assert mod.safe_note_filename("reunião quinta") == "reunião_quinta.txt"
+    assert mod.safe_note_filename("../../etc/passwd") == "passwd.txt"
+    assert mod.safe_note_filename("notas.md") == "notas.md"
+    assert mod.safe_note_filename("  ") == "nota_usuario.txt"
+
+
+def test_space_app_notas_persistem_em_disco(tmp_path: Path) -> None:
+    mod = _load_space_app()
+    notes_dir = tmp_path / "notas"
+    assert mod.load_saved_notes(notes_dir) == []
+
+    name = mod.save_note(notes_dir, "../reuniao", "A reunião será quinta às 14h.")
+    assert name == "reuniao.txt"
+    assert (notes_dir / "reuniao.txt").exists()
+    assert not (tmp_path / "reuniao.txt").exists()  # não escapa da pasta
+
+    mod.save_note(notes_dir, "b.md", "Outra nota com conteúdo suficiente.")
+    assert mod.load_saved_notes(notes_dir) == [
+        ("b.md", "Outra nota com conteúdo suficiente."),
+        ("reuniao.txt", "A reunião será quinta às 14h."),
+    ]
+    # Sem pasta configurada (Spaces): não grava nada, só devolve o nome
+    assert mod.save_note(None, "x", "conteúdo qualquer aqui") == "x.txt"

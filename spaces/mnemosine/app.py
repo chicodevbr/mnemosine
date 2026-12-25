@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,54 @@ from mnemosine.utils import get_device
 APP_DIR = Path(__file__).resolve().parent
 MODEL_PATH = Path(os.environ.get("MNEMOSINE_CKPT", str(APP_DIR / "tool_agent_int8.pt")))
 TOKENIZER_PATH = Path(os.environ.get("MNEMOSINE_TOKENIZER", str(APP_DIR / "tokenizer.json")))
+# Pasta onde as notas indexadas pela interface são gravadas (sobrevivem a reinícios).
+# Sem a variável, as notas ficam só na memória (comportamento do Hugging Face Spaces).
+_NOTES_ENV = os.environ.get("MNEMOSINE_NOTES_DIR", "").strip()
+NOTES_DIR = Path(_NOTES_ENV) if _NOTES_ENV else None
+
+_UNSAFE_FILENAME_RE = re.compile(r"[^\w.\-]+", flags=re.UNICODE)
+
+
+def parse_auth(value: str | None) -> tuple[str, str] | None:
+    """Lê `MNEMOSINE_AUTH="usuario:senha"`; vazio ou malformado = sem senha."""
+    if not value or ":" not in value:
+        return None
+    user, password = value.split(":", 1)
+    if not user or not password:
+        return None
+    return user, password
+
+
+def safe_note_filename(title: str) -> str:
+    """Nome de arquivo seguro para a nota: sem barras, sem `..`, terminando em .txt/.md."""
+    name = Path((title or "").strip()).name
+    name = _UNSAFE_FILENAME_RE.sub("_", name).strip("._") or "nota_usuario"
+    if not name.endswith((".txt", ".md")):
+        name += ".txt"
+    return name[:120]
+
+
+def load_saved_notes(notes_dir: Path | None) -> list[tuple[str, str]]:
+    """Carrega as notas gravadas em disco (ordem alfabética, para ser determinístico)."""
+    if notes_dir is None or not notes_dir.is_dir():
+        return []
+    notes: list[tuple[str, str]] = []
+    for path in sorted(notes_dir.iterdir()):
+        if path.suffix in {".txt", ".md"} and path.is_file():
+            text = path.read_text(encoding="utf-8", errors="ignore").strip()
+            if text:
+                notes.append((path.name, text))
+    return notes
+
+
+def save_note(notes_dir: Path | None, title: str, content: str) -> str:
+    """Grava a nota em `notes_dir` (se configurada) e devolve o nome final do arquivo."""
+    name = safe_note_filename(title)
+    if notes_dir is not None:
+        notes_dir.mkdir(parents=True, exist_ok=True)
+        (notes_dir / name).write_text(content + "\n", encoding="utf-8")
+    return name
+
 
 INITIAL_KB_DOCS: list[tuple[str, str]] = [
     (
@@ -372,7 +421,7 @@ def create_demo() -> Any:
     import gradio as gr
 
     agent, model_info = build_agent_runtime(MODEL_PATH, TOKENIZER_PATH)
-    custom_docs: list[tuple[str, str]] = []
+    custom_docs: list[tuple[str, str]] = load_saved_notes(NOTES_DIR)
 
     def _rebuild_registry() -> None:
         docs = list(INITIAL_KB_DOCS) + custom_docs
@@ -384,6 +433,9 @@ def create_demo() -> Any:
     def _docs_markdown() -> str:
         names = [name for name, _ in INITIAL_KB_DOCS] + [f"✨ {n}" for n, _ in custom_docs]
         return "**Documentos ativos no BM25:** " + " · ".join(f"`{n}`" for n in names)
+
+    if custom_docs:
+        _rebuild_registry()  # notas gravadas em reinícios anteriores entram no índice
 
     def send_message(
         user_text: str,
@@ -409,12 +461,12 @@ def create_demo() -> Any:
         return "", updated
 
     def add_memory_note(title: str, content: str) -> tuple[str, str, str, str]:
-        clean_title = (title or "nota_usuario.txt").strip()
-        if not clean_title.endswith((".txt", ".md")):
-            clean_title += ".txt"
         clean_content = (content or "").strip()
         if len(clean_content) < 10:
             return title, content, "⚠️ Escreva pelo menos 10 caracteres.", _docs_markdown()
+        clean_title = save_note(NOTES_DIR, title or "nota_usuario.txt", clean_content)
+        # Mesmo nome substitui a nota anterior em vez de duplicar no índice
+        custom_docs[:] = [(n, c) for n, c in custom_docs if n != clean_title]
         custom_docs.append((clean_title, clean_content))
         _rebuild_registry()
         msg = f"✅ Nota `{clean_title}` indexada no BM25! Já pode perguntar sobre ela."
@@ -537,4 +589,10 @@ def create_demo() -> Any:
 
 if __name__ == "__main__":
     app = create_demo()
-    app.launch(server_name="0.0.0.0", server_port=int(os.environ.get("PORT", "7860")))
+    # 0.0.0.0 é o que o Hugging Face Spaces exige. Em casa, prefira MNEMOSINE_HOST=127.0.0.1
+    # com `tailscale serve`, ou defina MNEMOSINE_AUTH="usuario:senha" (veja docs/rodar-mac-mini.md).
+    app.launch(
+        server_name=os.environ.get("MNEMOSINE_HOST", "0.0.0.0"),
+        server_port=int(os.environ.get("PORT", "7860")),
+        auth=parse_auth(os.environ.get("MNEMOSINE_AUTH")),
+    )
