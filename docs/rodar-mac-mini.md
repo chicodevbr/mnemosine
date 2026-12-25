@@ -1,0 +1,129 @@
+# Rodando o Mnemosine 332M (INT8) 24/7 no Mac mini (Catalina / Intel)
+
+Guia prático para subir o seu **Agente Mnemosine 332M quantizado em INT8 (~335 MB)**
+como servidor pessoal local e acessar do celular 24/7 a custo **R$ 0/mês**.
+
+---
+
+## Pré-requisito (arquivos no Google Drive)
+
+Garanta que você já gerou o `tool_agent_int8.pt` (~335 MB) rodando a **Célula 3** do
+[`notebooks/colab_deploy_hf_space.ipynb`](../notebooks/colab_deploy_hf_space.ipynb)
+(em CPU grátis no Colab). Você vai precisar baixar apenas **2 arquivos** do Drive:
+
+- `MyDrive/mnemosine_runs/large-pt-350m-6.65b/tool_agent/tool_agent_int8.pt` (~335 MB)
+- `MyDrive/mnemosine_runs/large-pt-350m-6.65b/tokenizer.json` (~500 KB)
+
+---
+
+## Passo 1 — Instalar o `uv` e baixar o repositório no Mac mini
+
+Abra o **Terminal** no Mac mini e rode:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env
+git clone https://github.com/chicodevbr/mnemosine.git
+cd mnemosine
+```
+
+> **Sem `git` instalado no Catalina?** Baixe o `.zip` direto sem precisar do Xcode:
+> ```bash
+> curl -L https://github.com/chicodevbr/mnemosine/archive/refs/heads/main.zip -o mnemosine.zip
+> unzip mnemosine.zip
+> mv mnemosine-main mnemosine
+> cd mnemosine
+> ```
+
+---
+
+## Passo 2 — Instalar dependências e validar PyTorch no Catalina
+
+O `pyproject.toml` já fixa versões compatíveis com **macOS Intel x86_64** (`torch==2.2.2` + `numpy<2`):
+
+```bash
+uv sync
+uv run python -c "import torch; print('PyTorch OK:', torch.__version__)"
+uv run pytest tests/test_quant.py tests/test_agents.py
+```
+
+Se aparecer **`PyTorch OK: 2.2.2`** e todos os **14 testes passarem**, o Catalina suportou tudo de primeira!
+
+> **Se o Catalina reclamar de versão do macOS (`dyld` / SDK 11+) no `torch 2.2.2`:**
+> Tente instalar o PyTorch 2.1.2 ou 2.0.1 manualmente na `.venv`:
+> ```bash
+> uv pip install "torch==2.1.2" "numpy<2"
+> uv run python -c "import torch; print('PyTorch OK:', torch.__version__)"
+> ```
+> Se ainda falhar no macOS 10.15, veja o **Plano B** no final deste documento.
+
+---
+
+## Passo 3 — Colocar os 2 arquivos do modelo em `runs/332m/`
+
+Crie a pasta e mova os arquivos baixados do Google Drive (ex.: da pasta `~/Downloads`):
+
+```bash
+mkdir -p runs/332m
+mv ~/Downloads/tool_agent_int8.pt runs/332m/
+mv ~/Downloads/tokenizer.json runs/332m/
+ls -lh runs/332m/
+```
+
+---
+
+## Passo 4 — Testar no terminal e subir a interface web bonita
+
+### 4a. Teste rápido no terminal (mede latência real na sua CPU)
+
+```bash
+uv run python scripts/agent_chat.py \
+    --checkpoint runs/332m/tool_agent_int8.pt \
+    --tokenizer runs/332m/tokenizer.json \
+    --show-trace \
+    --prompts \
+        "Um livro custa 48 reais e está com 25% de desconto. Quanto pago?" \
+        "Qual é a capital do Brasil e em que região ela fica?"
+```
+
+Para conversar interativamente no terminal, rode o mesmo comando **sem** `--prompts`.
+
+### 4b. Subir o chat visual (dark mode mobile-first) na porta `7860`
+
+```bash
+MNEMOSINE_CKPT=runs/332m/tool_agent_int8.pt \
+MNEMOSINE_TOKENIZER=runs/332m/tokenizer.json \
+uv run --with "gradio>=5,<6" python spaces/mnemosine/app.py
+```
+
+Abra no navegador do Mac mini: **`http://localhost:7860`**
+
+> **Dica se o `gradio 5` pedir macOS mais novo no Catalina:** tente `--with "gradio==4.44.1"`.
+
+---
+
+## Passo 5 — Acessar 24/7 pelo celular (grátis e seguro)
+
+### Opção recomendada (privada): **Tailscale**
+1. Instale o **Tailscale** no Mac mini (https://tailscale.com/download/mac) e no seu **celular** (App Store / Play Store) usando a mesma conta.
+2. Veja o IP Tailscale do Mac mini (ex.: `100.x.y.z`) no ícone do Tailscale na barra superior.
+3. No navegador do celular (de qualquer lugar, até no 4G/5G!), abra:
+   ```text
+   http://100.x.y.z:7860
+   ```
+4. Salve nos favoritos / *"Adicionar à Tela de Início"* para usar como um app nativo!
+
+### Configuração de energia para rodar 24/7 no Mac mini
+Em **Preferências do Sistema → Economizador de Energia**:
+- Marque **"Impedir que o computador entre em repouso automaticamente quando o monitor estiver desligado"**.
+- Marque **"Iniciar automaticamente após uma falta de energia"**.
+
+---
+
+## Plano B (se o macOS Catalina bloquear Python/PyTorch)
+
+Como o Mac mini está parado, instalar **Ubuntu Server 24.04 LTS** nele transforma esse
+i5 + 16 GB RAM num servidor Linux 24/7 impecável:
+- Suporte nativo a Python 3.12, PyTorch atual, Gradio 5 e `llama.cpp`.
+- Serviço `systemd` que sobe o Mnemosine automaticamente se faltar luz.
+- Consome ~10–15W ligado 24/7.
