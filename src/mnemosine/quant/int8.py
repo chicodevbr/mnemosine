@@ -212,6 +212,9 @@ def _probe_quant_engine(engine: str) -> bool:
     """Valida com uma camada linear minúscula se o motor quantizado do PyTorch funciona."""
     if engine not in torch.backends.quantized.supported_engines:
         return False
+    # Evita SIGILL (Illegal instruction) em CPUs Intel antigas sem AVX2 (ex.: Ivy Bridge)
+    if engine in {"x86", "fbgemm"} and not cpu_supports_avx2():
+        return False
     prev_engine = torch.backends.quantized.engine
     try:
         torch.backends.quantized.engine = engine

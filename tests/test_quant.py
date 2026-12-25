@@ -234,3 +234,18 @@ def test_space_app_notas_persistem_em_disco(tmp_path: Path) -> None:
     ]
     # Sem pasta configurada (Spaces): não grava nada, só devolve o nome
     assert mod.save_note(None, "x", "conteúdo qualquer aqui") == "x.txt"
+
+
+def test_probe_quant_engine_blocks_avx2_backends_without_avx2(monkeypatch: Any) -> None:
+    import pytest
+
+    from mnemosine.quant import int8 as int8_mod
+
+    monkeypatch.setattr(int8_mod, "cpu_supports_avx2", lambda: False)
+    assert int8_mod._probe_quant_engine("x86") is False
+    assert int8_mod._probe_quant_engine("fbgemm") is False
+
+    model = _tiny_model(tie_weights=True).eval()
+    quantize_model_int8(model, quantize_embeddings=True)
+    with pytest.raises(RuntimeError, match="não suportado"):
+        optimize_for_cpu_inference(model, backend="x86")
