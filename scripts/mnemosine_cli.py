@@ -31,6 +31,7 @@ from mnemosine.agents import (
     ToolAgent,
     ToolRegistry,
     WorkspaceToolbox,
+    agent_protocol_from_payload,
     make_bm25_search_tool,
     make_calc_tool,
 )
@@ -281,13 +282,20 @@ def main() -> None:
         print(_c("  ⏳ Carregando Mnemosine 332M local (1ª consulta)...", "2"), flush=True)
         device = get_device("auto")
         tokenizer = BPETokenizer.load(tok_path)
-        model, _ = load_checkpoint(ckpt_path, device=device)
+        model, payload = load_checkpoint(ckpt_path, device=device)
         model, backend_tag = optimize_for_cpu_inference(model, backend=args.cpu_backend)
         registry = ToolRegistry(
             [make_calc_tool(), make_bm25_search_tool(retriever, top_k=1, min_score=0.5)]
         )
-        agent = ToolAgent(model=model, tokenizer=tokenizer, registry=registry, device=device)
-        print(_c(f"  ✓ Mnemosine 332M pronto ({backend_tag})", "2"), flush=True)
+        protocol = agent_protocol_from_payload(payload)
+        agent = ToolAgent(
+            model=model,
+            tokenizer=tokenizer,
+            registry=registry,
+            device=device,
+            protocol=protocol,
+        )
+        print(_c(f"  ✓ Mnemosine 332M pronto ({backend_tag} | {protocol})", "2"), flush=True)
         return MnemosineLocalProvider(agent=agent, max_steps=3, max_tokens_per_step=90)
 
     loader = (
