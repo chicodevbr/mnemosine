@@ -119,11 +119,11 @@ A interface web e o `scripts/agent_chat.py` agora vêm com **roteamento híbrido
    GEMINI_MODEL=gemini-2.5-flash
    EOF
    ```
-2. **(Opcional) Habilitar Qwen local sob demanda:** instale o extra `hf` uma única vez:
+2. **(Opcional) Habilitar Qwen local sob demanda:** instale apenas `transformers` com *wheels* prontos para macOS Catalina Intel (sem `datasets`/`pyarrow`):
    ```bash
-   uv sync --extra hf
+   uv pip install "transformers==4.46.3" "tokenizers==0.20.3" "safetensors==0.4.5"
    ```
-   *(Para trocar para um Qwen menor/mais rápido no i5, adicione `MNEMOSINE_QWEN_MODEL=Qwen/Qwen2.5-0.5B-Instruct` no `mnemosine.env`.)*
+   *(O `./deploy/macmini/iniciar.sh` detecta automaticamente o `transformers` na `.venv` e o preserva. Para trocar para um Qwen menor/mais rápido no i5, adicione `MNEMOSINE_QWEN_MODEL=Qwen/Qwen2.5-0.5B-Instruct` no `mnemosine.env`.)*
 3. **Testar no terminal com troca rápida de motor (`/auto`, `/mnemosine`, `/qwen`, `/gemini`):**
    ```bash
    uv run python scripts/agent_chat.py --checkpoint runs/332m/tool_agent_int8.pt --tokenizer runs/332m/tokenizer.json --cpu-backend fp32 --mode auto --flywheel-log runs/332m/flywheel/escalations.jsonl --show-trace
