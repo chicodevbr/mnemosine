@@ -183,6 +183,40 @@ def load_agent_suite(path: str | Path) -> tuple[list[tuple[str, str]], list[Agen
     return docs, casos
 
 
+def avaliar_contas_sem_roteador(
+    agent: Any,
+    casos: list[AgentCase],
+    *,
+    max_steps: int = 3,
+    max_tokens_per_step: int = 64,
+) -> tuple[float, float, int]:
+    """Acurácia do agente nas contas da suíte fixa, sem roteador nem APIs externas.
+
+    As perguntas da suíte são escritas por gente, fora dos modelos de frase que geram
+    as trajetórias de treino. Por isso medem generalização, enquanto os problemas
+    sintéticos de avaliação (mesmos modelos de frase, outros números) medem se o
+    modelo aprendeu o formato. Devolve ``(acurácia, uso de ferramenta, nº de casos)``.
+    """
+    contas = [c for c in casos if c.categoria == "conta" and c.esperado == "local"]
+    if not contas:
+        return 0.0, 0.0, 0
+    acertos = 0
+    usou_ferramenta = 0
+    for caso in contas:
+        res = agent.run(
+            caso.pergunta,
+            max_steps=max_steps,
+            max_tokens_per_step=max_tokens_per_step,
+            temperature=0.0,
+        )
+        if getattr(res, "steps", None):
+            usou_ferramenta += 1
+        if resposta_confere(str(getattr(res, "final_answer", "")), caso.resposta_contem):
+            acertos += 1
+    n = len(contas)
+    return acertos / n, usou_ferramenta / n, n
+
+
 def run_agent_suite(
     casos: list[AgentCase],
     rotear: Callable[[AgentCase], RouteOutcome],

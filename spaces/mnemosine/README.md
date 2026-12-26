@@ -20,3 +20,10 @@ em **6,66 bilhões de tokens em PT-BR**, transformado em agente com **Tool Calli
 e comprimido para **INT8 por canal (~335 MB)** para rodar em CPU.
 
 Código-fonte completo: [github.com/chicodevbr/mnemosine](https://github.com/chicodevbr/mnemosine)
+
+## Senha e APIs externas
+
+O modo Auto pode escalar para Gemini, Groq, DeepSeek, Grok ou OpenAI quando as chaves
+estão nos secrets do Space. Para ninguém gastar a cota dessas chaves pelo link público,
+o app só liga essas APIs quando existe `MNEMOSINE_AUTH=usuario:senha` (que também protege
+a interface). `MNEMOSINE_ALLOW_PUBLIC_APIS=1` libera sem senha, por exemplo num Space privado.

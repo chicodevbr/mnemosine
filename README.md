@@ -163,7 +163,7 @@ uv run python scripts/agent_chat.py \
 1. **Dados, Chinchilla e comparação justa em Bits-per-Byte:** escalar de 123M (2,5B) para 332M (6,66B) com dedup e `<|eos|>` packing reduziu o BPB em **`-0,1373 bits/byte` (`-8,2%`)** no mesmo texto literário inédito e eliminou loops de repetição até em *greedy*.
 2. **Avaliação fixa sem vazamento vence "sensação":** na suíte fixa `eval/prompts_pt.jsonl` (com controle de *over-refusal*), o `332M-sft-v0` (Alpaca + Aira) superou o `sft-v1` (poluído por respostas curtas/código do Canarim), provando o valor do portão de qualidade antes de promover checkpoints.
 3. **Eficiência de VRAM faz a diferença em hardware acessível:** log-probs fundidos (`-F.cross_entropy`) no DPO, `disable_lora` no GRPO e checkpoints compactos (`optimizer=None`) eliminam OOM em T4/L4.
-4. **Tool Calling + Guardrails transformam modelos pequenos:** delegar conta exata (`calc`) e memória factual (`busca` BM25) levou o 332M de `0%` para `100%` nos 30 problemas inéditos multi-step e acertou 10/10 nos desafios factuais/matemáticos onde o SFT puro falhava.
+4. **Tool Calling + Guardrails transformam modelos pequenos:** delegar conta exata (`calc`) e memória factual (`busca` BM25) levou o 332M de `0%` para `100%` nos 30 problemas multi-step gerados pelos mesmos modelos de frase do treino (a generalização se mede nas contas da suíte fixa `eval/agente_pt.jsonl`, que o `train_tool_agent.py` agora também reporta) e acertou 10/10 nos desafios factuais/matemáticos onde o SFT puro falhava.
 
 ---
 

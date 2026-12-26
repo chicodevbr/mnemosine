@@ -52,6 +52,18 @@ FLYWHEEL_LOG_PATH = Path(_FLYWHEEL_ENV) if _FLYWHEEL_ENV else None
 _UNSAFE_FILENAME_RE = re.compile(r"[^\w.\-]+", flags=re.UNICODE)
 
 
+def paid_apis_allowed(auth_value: str | None, override: str | None) -> bool:
+    """APIs pagas (Gemini, Groq, DeepSeek, Grok, OpenAI) só com senha na interface.
+
+    Sem `MNEMOSINE_AUTH`, qualquer pessoa com o link usaria as chaves dos secrets
+    e gastaria a sua cota. `MNEMOSINE_ALLOW_PUBLIC_APIS=1` libera mesmo assim
+    (por exemplo, num Space privado do Hugging Face, que já exige login).
+    """
+    if (override or "").strip() == "1":
+        return True
+    return parse_auth(auth_value) is not None
+
+
 def parse_auth(value: str | None) -> tuple[str, str] | None:
     """Lê `MNEMOSINE_AUTH="usuario:senha"`; vazio ou malformado = sem senha."""
     if not value or ":" not in value:
@@ -499,13 +511,26 @@ def create_demo() -> Any:
         return [(chunk.source, chunk.text) for chunk, score in hits if score >= 0.5]
 
     flywheel_logger = FlywheelLogger(FLYWHEEL_LOG_PATH) if FLYWHEEL_LOG_PATH is not None else None
-    extra_providers = build_openai_compat_providers()
+    if paid_apis_allowed(
+        os.environ.get("MNEMOSINE_AUTH"), os.environ.get("MNEMOSINE_ALLOW_PUBLIC_APIS")
+    ):
+        gemini_provider = GeminiAPIProvider()
+        extra_providers = build_openai_compat_providers()
+    else:
+        # Sem senha: chave vazia desliga o Gemini mesmo com GEMINI_API_KEY nos secrets.
+        print(
+            "[aviso] MNEMOSINE_AUTH não definido: APIs externas desligadas para não "
+            "expor a cota das chaves. Defina a senha ou MNEMOSINE_ALLOW_PUBLIC_APIS=1.",
+            flush=True,
+        )
+        gemini_provider = GeminiAPIProvider(api_key="")
+        extra_providers = {}
     router = HybridRouter(
         mnemosine=MnemosineLocalProvider(
             agent=agent, max_steps=3, max_tokens_per_step=90, temperature=0.0
         ),
         qwen=QwenLocalProvider(),
-        gemini=GeminiAPIProvider(),
+        gemini=gemini_provider,
         extra_providers=extra_providers,
         retriever_fn=_retrieve_snippets,
         flywheel_logger=flywheel_logger,

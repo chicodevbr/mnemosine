@@ -242,7 +242,14 @@ def make_confirm_prompt(auto_approve_ref: list[bool]):
         print(_c(f"▸ {preview.summary}", header_color))
         if preview.detail:
             print_colored_diff(preview.detail)
-        if auto_approve_ref[0] and not preview.dangerous:
+        # Comandos de terminal sempre perguntam: o filtro de "perigoso" é uma lista
+        # de padrões e não pega tudo (rm -fr, curl | sh, git push, ler ~/.ssh...),
+        # e o comando roda fora do workspace. O --yes vale só para edições de arquivo.
+        if (
+            auto_approve_ref[0]
+            and preview.tool_name != "run_command"
+            and not preview.dangerous
+        ):
             print(_c("  [auto-aprovado via --yes]", "2"))
             return True
         try:
@@ -399,7 +406,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="Auto-aprova edições e comandos não-destrutivos (comandos perigosos ainda perguntam).",
+        help="Auto-aprova edições de arquivo (comandos de terminal sempre perguntam).",
     )
     parser.add_argument(
         "--no-local-model",
@@ -581,7 +588,7 @@ def main(argv: list[str] | None = None) -> None:
                 auto_approve[0] = True
                 print(
                     _c(
-                        "✓ Auto-aprovação ligada (comandos perigosos ainda pedem confirmação).",
+                        "✓ Auto-aprovação de edições ligada (comandos sempre perguntam).",
                         "33",
                     )
                 )
