@@ -50,7 +50,7 @@ _PRE_ESCALATE_PATTERNS = (
     re.compile(r"```"),
     re.compile(
         r"\b(refatore|refatorar|implemente|implementar|debug|debugar|traceback|stack\s*trace|"
-        r"dockerfile|kubernetes|terraform|pull\s*request|regex|expressão\s+regular|"
+        r"dockerfile|kubernetes|terraform|pull\s*request|regex|expressão\s+regular|sql|"
         r"escreva\s+um\s+(código|script|programa)|escreva\s+uma\s+função|"
         r"crie\s+um\s+(script|app|site|servidor|endpoint|teste)|"
         r"corrija\s+o\s+(bug|erro|código)|otimize\s+o\s+código)\b",
