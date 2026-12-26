@@ -663,7 +663,10 @@ class HybridRouter:
         uses_private_note = bool(
             private_docs and any(doc in private_docs for doc in result.context_docs)
         )
-        self.flywheel_logger.log_route(result, private=uses_private_note)
+        # Gemini entra aprovado (professor forte); Qwen local fica pendente (rating=0) até
+        # aprovação manual pelo botão 👍, evitando poluir o SFT com erros de modelos 0.5B/1.5B.
+        auto_rating = 1 if result.provider == "gemini" else 0
+        self.flywheel_logger.log_route(result, private=uses_private_note, rating=auto_rating)
 
     def route(
         self,

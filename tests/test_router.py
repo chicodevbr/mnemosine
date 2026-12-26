@@ -667,3 +667,29 @@ def test_gemini_repete_uma_vez_em_429_e_envia_thinking_level(
     sem_nivel = GeminiAPIProvider(api_key="k", model_name="m", retry_wait_sec=0.0)
     sem_nivel.ask("oi")
     assert "thinkingConfig" not in chamadas[-1]["generationConfig"]
+
+
+def test_flywheel_keeps_qwen_pending_until_manual_approval(tmp_path: Path) -> None:
+    """Qwen local grava como pendente (`rating=0`); só entra no SFT se aprovado manualmente."""
+    log_path = tmp_path / "escalations.jsonl"
+    logger = FlywheelLogger(log_path)
+    router = HybridRouter(
+        mnemosine=_StubMnemosine(AgentResult("q", "x", [], "")),  # type: ignore[arg-type]
+        qwen=_StubQwen(reply="São Paulo é a capital do Brasil."),  # type: ignore[arg-type]
+        gemini=_StubGemini(reply="Brasília é a capital do Brasil."),  # type: ignore[arg-type]
+        flywheel_logger=logger,
+    )
+
+    qwen_res = router.route("Qual é a capital do Brasil?", mode="qwen")
+    router.route("Qual é a capital da França?", mode="gemini")
+
+    examples, stats = load_feedback_examples(log_path)
+    assert stats == {"records": 2, "approved": 1}
+    assert len(examples) == 1
+    assert examples[0].prompt == "Qual é a capital da França?"
+
+    # Se o usuário aprovar manualmente via botão 👍, aí entra como verificado
+    logger.log_route(qwen_res, rating=1, verified=True)
+    examples_after, stats_after = load_feedback_examples(log_path)
+    assert stats_after == {"records": 3, "approved": 2}
+    assert len(examples_after) == 2
