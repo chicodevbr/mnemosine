@@ -44,6 +44,7 @@ from mnemosine.agents import (
     make_calc_tool,
 )
 from mnemosine.agents.escalation_data import ESCALATION_DIRECT_TRAIN, ESCALATION_SEARCH_TRAIN
+from mnemosine.eval.agent_suite import avaliar_contas_sem_roteador, load_agent_suite
 from mnemosine.model import MnemosineLM
 from mnemosine.posttrain import (
     IGNORE_INDEX,
@@ -471,6 +472,13 @@ def main() -> None:
         help="JSONL de scripts/flywheel_cycle.py (registros aprovados do uso real).",
     )
     parser.add_argument("--extra-repeat", type=int, default=3)
+    parser.add_argument(
+        "--suite",
+        type=Path,
+        default=Path("eval/agente_pt.jsonl"),
+        help="Suíte fixa: as contas dela, escritas fora dos modelos de frase do treino, "
+        "medem generalização antes e depois do Tool-SFT (pule com um caminho inexistente).",
+    )
     args = parser.parse_args()
     protocol = args.protocol
 
@@ -498,10 +506,20 @@ def main() -> None:
     )
     acc_before, tool_before, _ = evaluate_math_agent(agent_before, eval_math)
     print(
-        f"\n[Antes do Tool-SFT] Acurácia exata (30 problemas inéditos 1 e 2 passos): "
-        f"{acc_before * 100:.1f}% | Uso de ferramenta: {tool_before * 100:.1f}%",
+        f"\n[Antes do Tool-SFT] Acurácia exata (30 problemas novos, mesmos modelos de frase "
+        f"do treino): {acc_before * 100:.1f}% | Uso de ferramenta: {tool_before * 100:.1f}%",
         flush=True,
     )
+    suite_cases = load_agent_suite(args.suite)[1] if args.suite.exists() else []
+    if suite_cases:
+        para_before, para_tool_before, n_para = avaliar_contas_sem_roteador(
+            agent_before, suite_cases
+        )
+        print(
+            f"[Antes do Tool-SFT] Contas da suíte fixa ({n_para}, escritas de outro jeito): "
+            f"{para_before * 100:.1f}% | Uso de ferramenta: {para_tool_before * 100:.1f}%",
+            flush=True,
+        )
 
     if args.use_lora:
         targets = ("q_proj", "k_proj", "v_proj", "o_proj", "w_gate", "w_up", "w_down")
@@ -589,11 +607,21 @@ def main() -> None:
 
     acc_after, tool_after, math_samples = evaluate_math_agent(agent_after, eval_math)
     print(
-        f"\n[Depois do Tool-SFT] Acurácia exata (30 problemas inéditos): "
-        f"{acc_after * 100:.1f}% (antes: {acc_before * 100:.1f}%) | "
+        f"\n[Depois do Tool-SFT] Acurácia exata (30 problemas novos, mesmos modelos de frase "
+        f"do treino): {acc_after * 100:.1f}% (antes: {acc_before * 100:.1f}%) | "
         f"Uso de ferramenta: {tool_after * 100:.1f}%",
         flush=True,
     )
+    if suite_cases:
+        para_after, para_tool_after, n_para = avaliar_contas_sem_roteador(
+            agent_after, suite_cases
+        )
+        print(
+            f"[Depois do Tool-SFT] Contas da suíte fixa ({n_para}, escritas de outro jeito): "
+            f"{para_after * 100:.1f}% (antes: {para_before * 100:.1f}%) | "
+            f"Uso de ferramenta: {para_tool_after * 100:.1f}%  <- esta é a que generaliza",
+            flush=True,
+        )
 
     print("\n=== Traços multi-passo inéditos (Calculadora AST) ===", flush=True)
     for traj, res in math_samples:
