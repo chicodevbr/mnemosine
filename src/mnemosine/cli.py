@@ -235,28 +235,45 @@ def print_colored_diff(diff_text: str) -> None:
             print(line)
 
 
-def make_confirm_prompt(auto_approve_ref: list[bool]):
+def make_confirm_prompt(
+    auto_approve_ref: list[bool], commands_ok_ref: list[bool] | None = None
+):
+    """Pergunta antes de cada ação que muda o workspace.
+
+    `auto_approve_ref[0]`: edições de arquivo passam direto (o diff aparece na tela).
+    `commands_ok_ref[0]`: comandos de terminal passam direto pelo resto da sessão; liga
+    quando a resposta é `t`. Comandos marcados como perigosos sempre perguntam.
+    """
+    commands_ok = commands_ok_ref if commands_ok_ref is not None else [False]
+
     def _confirm(preview: ToolActionPreview) -> bool:
         print()
         header_color = "1;31" if preview.dangerous else "1;33"
         print(_c(f"▸ {preview.summary}", header_color))
         if preview.detail:
             print_colored_diff(preview.detail)
-        # Comandos de terminal sempre perguntam: o filtro de "perigoso" é uma lista
-        # de padrões e não pega tudo (rm -fr, curl | sh, git push, ler ~/.ssh...),
-        # e o comando roda fora do workspace. O --yes vale só para edições de arquivo.
-        if (
-            auto_approve_ref[0]
-            and preview.tool_name != "run_command"
-            and not preview.dangerous
-        ):
-            print(_c("  [auto-aprovado via --yes]", "2"))
-            return True
+        # Comandos rodam fora do workspace e o filtro de "perigoso" é uma lista de padrões
+        # que não pega tudo: só passam direto depois de um `t` explícito nesta sessão.
+        is_command = preview.tool_name == "run_command"
+        if not preview.dangerous:
+            if not is_command and auto_approve_ref[0]:
+                print(_c("  [edição aprovada automaticamente]", "2"))
+                return True
+            if is_command and commands_ok[0]:
+                print(_c("  [comando aprovado: `t` nesta sessão]", "2"))
+                return True
+        options = "[s/N]" if preview.dangerous else "[s/N/t=todos nesta sessão]"
         try:
-            ans = input(_c("  Aprovar esta ação? [s/N]: ", "1")).strip().lower()
+            ans = input(_c(f"  Aprovar esta ação? {options}: ", "1")).strip().lower()
         except (EOFError, KeyboardInterrupt):
             print()
             return False
+        if ans in {"t", "todos", "todas", "a", "all"} and not preview.dangerous:
+            if is_command:
+                commands_ok[0] = True
+            else:
+                auto_approve_ref[0] = True
+            return True
         return ans in {"s", "sim", "y", "yes"}
 
     return _confirm
@@ -406,7 +423,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="Auto-aprova edições de arquivo (comandos de terminal sempre perguntam).",
+        help="Aprova também os comandos de terminal sem perguntar (os perigosos sempre "
+        "perguntam). Edições de arquivo já passam direto, mostrando o diff.",
+    )
+    parser.add_argument(
+        "--ask",
+        action="store_true",
+        help="Pergunta [s/N] antes de cada edição de arquivo também.",
     )
     parser.add_argument(
         "--no-local-model",
@@ -483,8 +506,9 @@ def main(argv: list[str] | None = None) -> None:
         flywheel_logger=flywheel_logger,
     )
 
-    auto_approve = [bool(args.yes)]
-    confirm_fn = make_confirm_prompt(auto_approve)
+    auto_approve = [not args.ask]
+    commands_ok = [bool(args.yes)]
+    confirm_fn = make_confirm_prompt(auto_approve, commands_ok)
     active_mode = args.mode
     last_turn: list[CodingTurnResult | None] = [None]
 
@@ -580,21 +604,25 @@ def main(argv: list[str] | None = None) -> None:
             elif cmd == "status":
                 for line in cli.status_lines():
                     print(f"  {line}")
-                print(f"  Confirmação: {'auto (--yes)' if auto_approve[0] else 'perguntar [s/N]'}")
+                edits = "automáticas" if auto_approve[0] else "perguntar"
+                cmds = "automáticos" if commands_ok[0] else "perguntar"
+                print(f"  Confirmação: edições {edits}; comandos {cmds} (perigosos perguntam)")
             elif cmd == "clear":
                 cli.reset_session()
                 print(_c("✓ Histórico limpo.", "32"))
             elif cmd == "yes":
                 auto_approve[0] = True
+                commands_ok[0] = True
                 print(
                     _c(
-                        "✓ Auto-aprovação de edições ligada (comandos sempre perguntam).",
+                        "✓ Edições e comandos aprovados direto (perigosos ainda perguntam).",
                         "33",
                     )
                 )
             elif cmd == "ask":
                 auto_approve[0] = False
-                print(_c("✓ Confirmação manual [s/N] ligada.", "32"))
+                commands_ok[0] = False
+                print(_c("✓ Confirmação manual [s/N] ligada para edições e comandos.", "32"))
             elif cmd == "help":
                 print(
                     "  /auto       Mnemosine local (contas/notas) + failover de APIs p/ código\n"
@@ -608,7 +636,8 @@ def main(argv: list[str] | None = None) -> None:
                     "  /aprovar    Confirma a última resposta (verified=true) no flywheel\n"
                     "  /status     Mostra motores, cadeia de failover e contador do flywheel\n"
                     "  /clear      Limpa memória da sessão de código\n"
-                    "  /yes | /ask Liga/desliga confirmação automática de edições\n"
+                    "  /yes        Aprova edições e comandos direto (perigosos perguntam)\n"
+                    "  /ask        Volta a perguntar [s/N] antes de cada ação\n"
                     "  sair        Encerra o CLI"
                 )
             else:

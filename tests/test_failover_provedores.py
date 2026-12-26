@@ -75,11 +75,12 @@ def _http_429(url: str) -> urllib.error.HTTPError:
     return urllib.error.HTTPError(url, 429, "quota", {}, None)  # type: ignore[arg-type]
 
 
-def test_api_que_cai_depois_de_editar_nao_passa_a_tarefa_adiante(
+def test_api_que_cai_depois_de_editar_passa_adiante_sem_repetir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cli, ws = _cli(tmp_path, monkeypatch)
     chamadas: list[str] = []
+    enviado_ao_groq: list[str] = []
 
     def fake(req: Any, timeout: float = 0.0) -> _Resp:
         if "generativelanguage" in req.full_url:
@@ -88,24 +89,79 @@ def test_api_que_cai_depois_de_editar_nao_passa_a_tarefa_adiante(
                 return _gemini_write("a.txt", "linha\nGEMINI\n")
             raise _http_429(req.full_url)
         chamadas.append("groq")
-        return _groq_write("a.txt", "linha\nGROQ\n")
+        enviado_ao_groq.append(json.dumps(json.loads(req.data)["messages"], ensure_ascii=False))
+        return _texto("groq", "Conferi: a linha já estava lá. Pronto.")
 
     monkeypatch.setattr(urllib.request, "urlopen", fake)
     aprovacoes: list[str] = []
-    with pytest.raises(RuntimeError, match="não foi passada para outra API"):
-        cli.ask(
-            "acrescente uma linha no a.txt",
-            mode="auto",
-            confirm_fn=lambda p: aprovacoes.append(p.summary) or True,
-        )
-    assert "groq" not in chamadas  # ninguém refez a tarefa
-    assert len(aprovacoes) == 1
+    res = cli.ask(
+        "acrescente uma linha no a.txt",
+        mode="auto",
+        confirm_fn=lambda p: aprovacoes.append(p.summary) or True,
+    )
+    assert res.provider == "groq"
+    assert "429" in (res.failover or "")
+    assert len(aprovacoes) == 1  # ninguém refez a edição
     assert (ws / "a.txt").read_text(encoding="utf-8") == "linha\nGEMINI\n"
-    # O histórico do Gemini fica fechado (sem chamada de ferramenta pendurada) e o Groq sabe
+    # O Groq soube o que o Gemini já tinha feito, e o resultado mostra as duas partes
+    assert "write_file(a.txt) [ok]" in enviado_ao_groq[0]
+    assert "Não repita" in enviado_ao_groq[0]
+    assert [ev.tool_name for ev in res.tool_events] == ["write_file"]
+    # O histórico do Gemini fica fechado (sem chamada de ferramenta pendurada)
     gem_hist = cli.coding_agents["gemini"].history
-    assert gem_hist[-1]["role"] == "model"
-    assert "interrompido" in gem_hist[-1]["parts"][0]["text"]
-    assert "write_file(a.txt) [ok]" in json.dumps(cli.coding_agents["groq"].history)
+    assert all("functionCall" not in json.dumps(m) for m in gem_hist)
+    assert gem_hist[-1]["parts"][0]["text"].startswith("Conferi")
+
+
+def test_api_que_cai_depois_de_so_ler_faz_failover_normal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli, _ws = _cli(tmp_path, monkeypatch)
+    gemini: list[int] = []
+    enviado_ao_groq: list[str] = []
+
+    def fake(req: Any, timeout: float = 0.0) -> _Resp:
+        if "generativelanguage" in req.full_url:
+            gemini.append(1)
+            if len(gemini) == 1:
+                call = {"functionCall": {"name": "read_file", "args": {"path": "a.txt"}}}
+                return _Resp({"candidates": [{"content": {"parts": [call]}}]})
+            raise _http_429(req.full_url)
+        enviado_ao_groq.append(json.dumps(json.loads(req.data)["messages"], ensure_ascii=False))
+        return _texto("groq", "O arquivo tem uma linha.")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    res = cli.ask("leia o a.txt e me diga quantas linhas tem", mode="auto")
+    assert res.provider == "groq"
+    assert "Não repita" not in enviado_ao_groq[0]  # leitura não conta como ação feita
+
+
+def test_api_com_cota_esgotada_fica_em_pausa_na_proxima_pergunta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli, _ws = _cli(tmp_path, monkeypatch)
+    chamadas: list[str] = []
+
+    def fake(req: Any, timeout: float = 0.0) -> _Resp:
+        if "generativelanguage" in req.full_url:
+            chamadas.append("gemini")
+            raise _http_429(req.full_url)
+        chamadas.append("groq")
+        return _texto("groq", "ok")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    cli.ask("explique listas em Python", mode="auto")
+    gemini_na_primeira = chamadas.count("gemini")
+    res = cli.ask("explique tuplas em Python", mode="auto")
+    assert res.provider == "groq"
+    assert chamadas.count("gemini") == gemini_na_primeira  # nem tentou o Gemini
+    assert "em pausa" in (res.failover or "")
+
+    # Passada a pausa, o Gemini volta a ser o primeiro
+    for nome in list(cli._cooldown_until):
+        cli._cooldown_until[nome] = 0.0
+    cli.ask("explique dicionários em Python", mode="auto")
+    assert chamadas.count("gemini") > gemini_na_primeira
 
 
 def test_api_que_cai_antes_de_agir_ainda_faz_failover(
@@ -147,6 +203,7 @@ def test_proxima_pergunta_volta_ao_gemini_sabendo_o_que_o_groq_fez(
     assert primeiro.provider == "groq"
 
     gemini_fora[0] = False
+    cli._cooldown_until.clear()  # passou a pausa de 60 s da cota
     segundo = cli.ask("agora escreva um teste para essa mudança", mode="auto")
     assert segundo.provider == "gemini"
     conversa = json.dumps(enviado_ao_gemini[0]["contents"], ensure_ascii=False)
@@ -233,6 +290,7 @@ def test_flywheel_guarda_motivo_limpo_e_so_aprova_o_gemini_sozinho(
     assert res.failover is not None and "429" in res.failover
     assert res.display_reason is not None and "429" in res.display_reason
     gemini_fora[0] = False
+    cli._cooldown_until.clear()  # passou a pausa de 60 s da cota
     cli.ask("e um context manager?", mode="auto")
 
     rows = [json.loads(linha) for linha in log.path.read_text(encoding="utf-8").splitlines()]

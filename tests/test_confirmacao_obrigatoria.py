@@ -104,3 +104,48 @@ def test_auto_approve_covers_edits_but_terminal_commands_always_ask(
 def test_dangerous_commands_are_flagged_in_preview(tmp_path: Path, command: str) -> None:
     preview = WorkspaceToolbox(tmp_path).preview_action("run_command", {"command": command})
     assert preview.dangerous is True
+
+
+def _respostas(monkeypatch: pytest.MonkeyPatch, *respostas: str) -> list[str]:
+    perguntas: list[str] = []
+    fila = iter(respostas)
+
+    def _fake_input(prompt: str) -> str:
+        perguntas.append(prompt)
+        return next(fila)
+
+    monkeypatch.setattr("builtins.input", _fake_input)
+    return perguntas
+
+
+def test_t_aprova_os_comandos_seguintes_da_sessao(monkeypatch: pytest.MonkeyPatch) -> None:
+    perguntas = _respostas(monkeypatch, "t")
+    confirm = make_confirm_prompt([True], [False])
+
+    assert confirm(ToolActionPreview("run_command", "Executar comando: pytest")) is True
+    assert confirm(ToolActionPreview("run_command", "Executar comando: ls")) is True
+    assert len(perguntas) == 1
+
+
+def test_comando_perigoso_pergunta_mesmo_depois_do_t(monkeypatch: pytest.MonkeyPatch) -> None:
+    perguntas = _respostas(monkeypatch, "t", "n")
+    confirm = make_confirm_prompt([True], [True])
+    perigoso = ToolActionPreview("run_command", "Executar: git push", dangerous=True)
+
+    assert confirm(perigoso) is False  # `t` não vale para perigoso
+    assert confirm(perigoso) is False
+    assert len(perguntas) == 2
+    assert "t=todos" not in perguntas[0]
+
+
+def test_modo_ask_pergunta_edicoes_e_t_liga_o_automatico(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    perguntas = _respostas(monkeypatch, "t")
+    auto = [False]
+    confirm = make_confirm_prompt(auto, [False])
+
+    assert confirm(ToolActionPreview("edit_file", "Editar a.py")) is True
+    assert confirm(ToolActionPreview("write_file", "Criar b.py")) is True
+    assert auto == [True]
+    assert len(perguntas) == 1
