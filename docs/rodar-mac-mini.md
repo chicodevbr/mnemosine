@@ -187,7 +187,7 @@ Em **Preferências do Sistema → Economizador de Energia**:
 
 ## Passo 6 — Mnemosine CLI híbrido no terminal (estilo mini `agy` / Claude Code)
 
-Para usar o Mnemosine direto no terminal do Mac mini (lendo arquivos, buscando código, editando com prévia de *diff* colorido e rodando `pytest`/`git` com confirmação `[s/N]`), instale o comando `mnemosine` uma vez:
+Para usar o Mnemosine direto no terminal do Mac mini (lendo arquivos, buscando código, editando com prévia de *diff* colorido e rodando `pytest`/`git` com confirmação), instale o comando `mnemosine` uma vez:
 
 ```bash
 uv tool install --editable .
@@ -207,7 +207,8 @@ mnemosine --mostrar-config      # de onde vieram configuração, modelo e notas
 - **Modelo em outro lugar:** `MNEMOSINE_CKPT`, `MNEMOSINE_TOKENIZER` e `MNEMOSINE_NOTES_DIR`, ou `MNEMOSINE_HOME` apontando para uma pasta com `tool_agent_int8.pt`, `tokenizer.json` e `notas/`.
 - **Sem instalar:** dentro do repositório, `uv run mnemosine` (ou o antigo `uv run --no-sync python scripts/mnemosine_cli.py`) continua funcionando.
 - **Abre instantaneamente** (só carrega o Mnemosine 332M na RAM quando você faz uma pergunta local).
-- **No modo `auto`:** contas rápidas e consultas às suas notas rodam no **Mnemosine 332M** local; tarefas de arquivos, código, testes ou `git` usam a cadeia de APIs externas com **failover automático em 429** (`gemini → groq → deepseek → grok → openai`, configurável por `MNEMOSINE_PROVIDER_CHAIN`), e **todas** deixam aprendizados no Flywheel (`runs/332m/flywheel/escalations.jsonl`). Só as do Gemini entram aprovadas sozinhas; as das outras APIs ficam pendentes até você usar `/aprovar`. Se uma API cair depois de já ter editado arquivos ou rodado comandos, a tarefa não passa para a próxima (ela repetiria as ações): o CLI avisa o que foi feito e você pede para continuar. Chaves coladas num prompt são trocadas por `[segredo removido]` antes de gravar.
+- **No modo `auto`:** contas rápidas e consultas às suas notas rodam no **Mnemosine 332M** local; tarefas de arquivos, código, testes ou `git` usam a cadeia de APIs externas com **failover automático em 429** (`gemini → groq → deepseek → grok → openai`, configurável por `MNEMOSINE_PROVIDER_CHAIN`), e **todas** deixam aprendizados no Flywheel (`runs/332m/flywheel/escalations.jsonl`). Só as do Gemini entram aprovadas sozinhas; as das outras APIs ficam pendentes até você usar `/aprovar`. Uma API que estoura a cota (429) fica 60 s fora da fila, e as perguntas seguintes vão direto para a próxima. Se ela cair depois de já ter editado arquivos ou rodado comandos, a próxima recebe a lista do que foi feito e continua de onde parou, sem repetir. Chaves coladas num prompt são trocadas por `[segredo removido]` antes de gravar.
+- **Confirmação:** edições de arquivo passam direto, mostrando o *diff*. Comandos de terminal perguntam `[s/N/t]`: `t` aprova todos os comandos até o fim da sessão. Comandos perigosos (`rm -r`, `git push`, `curl | sh`...) sempre perguntam. `--ask` (ou `/ask`) volta a perguntar antes de cada edição; `--yes` (ou `/yes`) aprova os comandos desde o início.
 - **Comandos dentro do CLI:** `/auto`, `/mnemosine`, `/qwen`, `/gemini`, `/groq`, `/deepseek`, `/grok`, `/openai`, `/aprovar`, `/status`, `/clear`, `/yes`, `/ask`, `/help`, `sair`.
 - **Segurança:** toda edição (`edit_file`/`write_file`) mostra *diff* antes de gravar, e comandos perigosos (`rm -rf`, `sudo`, `git push --force`) sempre pedem `[s/N]`.
 

@@ -105,8 +105,8 @@ class CodingTurnResult:
 class TurnInterruptedError(RuntimeError):
     """A API caiu no meio de um turno que já tinha executado ferramentas no workspace.
 
-    O failover não passa essa tarefa para outra API: a próxima recomeçaria do zero e
-    repetiria edições e comandos que já aconteceram.
+    O failover passa a tarefa adiante com a lista do que já foi feito, para a próxima API
+    continuar de onde a anterior parou em vez de recomeçar e repetir edições e comandos.
     """
 
     def __init__(self, message: str, events: list[CodingToolEvent]) -> None:
@@ -116,6 +116,30 @@ class TurnInterruptedError(RuntimeError):
 
 # Limite do resumo compartilhado entre provedores (cada um recebe o texto em todo turno)
 _SHARED_ANSWER_CHARS = 2000
+
+# Depois de um 429 (cota por minuto esgotada), a API fica de fora por este tempo: as
+# próximas perguntas vão direto para a seguinte da cadeia, sem esperar o retry à toa.
+RATE_LIMIT_COOLDOWN_SEC = 60.0
+
+
+def is_rate_limit_error(exc: BaseException) -> bool:
+    """Reconhece cota esgotada pela mensagem (as APIs embrulham o HTTPError num RuntimeError)."""
+    text = str(exc)
+    return "HTTP 429" in text or "RESOURCE_EXHAUSTED" in text or "rate limit" in text.lower()
+
+
+def acted_on_workspace(events: list[CodingToolEvent]) -> bool:
+    """True se alguma ação que muda o workspace foi aprovada (leituras não contam)."""
+    return any(ev.approved and ev.tool_name in MUTATING_TOOLS for ev in events)
+
+
+def continuation_prompt(question: str, label: str, events: list[CodingToolEvent]) -> str:
+    """Pergunta original + o que a API anterior já fez, para a próxima não repetir."""
+    return (
+        f"{question}\n\n[Contexto: {label} começou esta tarefa e caiu no meio. Já foi "
+        f"feito: {summarize_tool_events(events)}. Não repita essas ações: confira o estado "
+        "dos arquivos e continue de onde parou.]"
+    )
 
 
 def summarize_tool_events(events: list[CodingToolEvent]) -> str:
@@ -488,6 +512,7 @@ class HybridCodingCLI:
             tuple(provider_chain) if provider_chain is not None else parse_provider_chain()
         )
         self._mnemosine_loader = mnemosine_loader
+        self._cooldown_until: dict[str, float] = {}
         self._mnemosine: MnemosineLocalProvider | None = None
         self._mnemosine_attempted = False
         self.retriever_fn = retriever_fn
@@ -633,7 +658,7 @@ class HybridCodingCLI:
         private_docs: set[str] | None,
         rejected: str | None = None,
     ) -> CodingTurnResult:
-        """Tenta cada API configurada na ordem `provider_chain` (failover automático em 429)."""
+        """Tenta cada API configurada na ordem `provider_chain` (failover automático em erro)."""
         active_names = self._configured_external_names()
         if not active_names:
             raise RuntimeError(
@@ -641,30 +666,35 @@ class HybridCodingCLI:
                 "DEEPSEEK_API_KEY ou XAI_API_KEY em `deploy/macmini/mnemosine.env`."
             )
 
-        failures: list[str] = []
-        for name in active_names:
+        # APIs em pausa por 429 recente vão para o fim da fila (ainda servem de última opção)
+        now = time.monotonic()
+        ready = [n for n in active_names if self._cooldown_until.get(n, 0.0) <= now]
+        resting = [n for n in active_names if n not in ready]
+        failures: list[str] = [
+            f"{self.coding_agents[n].provider.label} em pausa (cota por minuto)" for n in resting
+        ]
+        prompt = question
+        done_before: list[CodingToolEvent] = []
+        for name in ready + resting:
             agent = self.coding_agents[name]
             prov = agent.provider
             try:
                 answer, events = agent.run_turn(
-                    question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
+                    prompt, confirm_fn=confirm_fn, on_tool_event=on_tool_event
                 )
-            except TurnInterruptedError as exc:
-                # Já mexeu no workspace: outra API recomeçaria do zero e repetiria as ações
-                self._share_turn(
-                    name,
-                    question,
-                    f"[Turno interrompido: {prov.label} caiu depois de "
-                    f"{summarize_tool_events(exc.events)}]",
-                )
-                raise RuntimeError(
-                    f"{exc}\nA tarefa não foi passada para outra API para não repetir o que já "
-                    "foi feito. Confira os arquivos e peça para continuar."
-                ) from exc
             except Exception as exc:
+                if is_rate_limit_error(exc):
+                    self._cooldown_until[name] = time.monotonic() + RATE_LIMIT_COOLDOWN_SEC
                 failures.append(f"{prov.label} falhou: {exc}")
+                partial = exc.events if isinstance(exc, TurnInterruptedError) else []
+                if acted_on_workspace(partial):
+                    # Já mexeu no workspace: a próxima continua sabendo o que foi feito
+                    done_before.extend(partial)
+                    prompt = continuation_prompt(question, prov.label, done_before)
                 continue
 
+            self._cooldown_until.pop(name, None)
+            events = done_before + events
             effective_reason = "tarefa de código/workspace" if events else base_reason
             failover = "; ".join(failures) or None
             self._share_turn(name, question, answer, events)
@@ -692,6 +722,18 @@ class HybridCodingCLI:
                 elapsed_sec=time.perf_counter() - t0,
             )
 
+        if done_before:
+            self._share_turn(
+                name,
+                question,
+                f"[Turno interrompido: todas as APIs caíram depois de "
+                f"{summarize_tool_events(done_before)}]",
+            )
+            raise RuntimeError(
+                "Todas as APIs configuradas falharam no meio da tarefa, depois de "
+                f"{summarize_tool_events(done_before)}. Confira os arquivos e peça para "
+                "continuar. Detalhes: " + " | ".join(failures)
+            )
         raise RuntimeError("Todas as APIs configuradas falharam: " + " | ".join(failures))
 
     def ask(
