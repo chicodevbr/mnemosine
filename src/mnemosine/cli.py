@@ -498,8 +498,8 @@ def main(argv: list[str] | None = None) -> None:
         print()
         print(res.answer)
         meta = [res.provider_label, f"{res.elapsed_sec:.1f}s"]
-        if res.escalated and res.escalation_reason:
-            meta.append(f"escalado: {res.escalation_reason}")
+        if res.escalated and res.display_reason:
+            meta.append(f"escalado: {res.display_reason}")
         if res.tool_events:
             meta.append(f"{len(res.tool_events)} ferramenta(s)")
         print(_c("─ " + " · ".join(meta), "2"))
@@ -566,6 +566,7 @@ def main(argv: list[str] | None = None) -> None:
                         provider_label=turn.provider_label,
                         escalated=turn.escalated,
                         escalation_reason=turn.escalation_reason,
+                        failover=turn.failover,
                     )
                     tag = " (privado)" if uses_priv else ""
                     print(_c(f"✓ Última resposta confirmada no flywheel{tag}!", "32"))

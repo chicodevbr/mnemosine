@@ -567,7 +567,7 @@ def create_demo() -> Any:
                 steps=res.steps,
                 provider_label=res.provider_label,
                 escalated=res.escalated,
-                escalation_reason=res.escalation_reason,
+                escalation_reason=res.display_reason,
                 context_docs=res.context_docs,
             )
         except Exception as exc:

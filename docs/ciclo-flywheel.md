@@ -38,7 +38,8 @@ uv run python scripts/flywheel_cycle.py \
 ```
 
 - Só entra o que **você confirmou** (`verified=true`, botão 👍 no app). As respostas que o
-  logger aprova sozinho (Gemini, `rating=1`) ficam de fora; para incluí-las, use
+  logger aprova sozinho (só o Gemini, `rating=1`; Groq, DeepSeek, Grok, OpenAI e Qwen
+  entram pendentes até o 👍 ou `/aprovar`) ficam de fora; para incluí-las, use
   `--aceitar-rating`.
 - Nunca entram: registros privados (nota pessoal), perguntas repetidas e perguntas das
   suítes de avaliação (senão a porta mediria memorização).

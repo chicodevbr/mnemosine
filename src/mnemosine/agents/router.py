@@ -140,6 +140,8 @@ OPENAI_COMPAT_PRESETS: dict[str, dict[str, Any]] = {
         "url_env": "OPENAI_BASE_URL",
         "default_model": "gpt-4o-mini",
         "default_url": "https://api.openai.com/v1",
+        # Chave da OpenRouter só vai para a OpenRouter (nunca para api.openai.com)
+        "key_default_urls": {"OPENROUTER_API_KEY": "https://openrouter.ai/api/v1"},
     },
 }
 
@@ -173,6 +175,52 @@ class RouteResult:
     elapsed_sec: float = 0.0
     context_docs: list[str] = field(default_factory=list)
     local_answer: str | None = None
+    # APIs que falharam antes da que respondeu (ex.: cota 429). Fica fora de
+    # `escalation_reason`, que diz só por que escalou (é ele que o flywheel usa).
+    failover: str | None = None
+
+    @property
+    def display_reason(self) -> str | None:
+        """Motivo para mostrar na tela: escalada e, se houve, as APIs que falharam."""
+        return " · ".join(p for p in (self.escalation_reason, self.failover) if p) or None
+
+
+def auto_rating_for(provider: str) -> int:
+    """Aprovação automática no flywheel: só o Gemini entra aprovado sozinho.
+
+    As outras APIs (Groq, DeepSeek, Grok, OpenAI) e o Qwen local ficam pendentes
+    (`rating=0`) até você aprovar (botão 👍 ou `/aprovar`). Os termos de uso dessas
+    empresas sobre treinar modelos com as respostas são diferentes entre si.
+    """
+    return 1 if provider == "gemini" else 0
+
+
+# Chaves de API e tokens que alguém pode colar num prompt. O flywheel grava por padrão
+# (desde o CLI com log automático), então nada disso pode ir parar no JSONL.
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"AIza[0-9A-Za-z_\-]{30,}"),  # Google / Gemini
+    re.compile(r"gsk_[0-9A-Za-z]{20,}"),  # Groq
+    re.compile(r"xai-[0-9A-Za-z]{20,}"),  # xAI
+    re.compile(r"sk-(?:or-v1-|or-|proj-|ant-)?[0-9A-Za-z_\-]{20,}"),  # OpenAI, OpenRouter, ...
+    re.compile(r"gh[pousr]_[0-9A-Za-z]{30,}|github_pat_[0-9A-Za-z_]{30,}"),  # GitHub
+    re.compile(r"hf_[0-9A-Za-z]{30,}"),  # Hugging Face
+    re.compile(r"\b\d{8,10}:[0-9A-Za-z_\-]{30,}"),  # bot do Telegram
+)
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)\b([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|SENHA)[A-Z0-9_]*)(\s*[=:]\s*)"
+    r"([\"']?)([^\s\"']{6,})\3"
+)
+REDACTED = "[segredo removido]"
+
+
+def redact_secrets(text: str) -> str:
+    """Troca chaves e tokens por `[segredo removido]` antes de gravar no flywheel."""
+    if not text:
+        return text
+    out = _SECRET_ASSIGN_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+    for pattern in _SECRET_PATTERNS:
+        out = pattern.sub(REDACTED, out)
+    return out
 
 
 class FlywheelLogger:
@@ -201,9 +249,10 @@ class FlywheelLogger:
         provider_label: str = "",
         escalated: bool = False,
         escalation_reason: str | None = None,
+        failover: str | None = None,
     ) -> dict[str, Any]:
-        clean_prompt = (prompt or "").strip()
-        clean_response = (response or "").strip()
+        clean_prompt = redact_secrets((prompt or "").strip())
+        clean_response = redact_secrets((response or "").strip())
         record: dict[str, Any] = {
             "prompt": clean_prompt,
             "response": clean_response,
@@ -219,7 +268,9 @@ class FlywheelLogger:
             "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
         if rejected:
-            record["rejected"] = rejected.strip()
+            record["rejected"] = redact_secrets(rejected.strip())
+        if failover:
+            record["failover"] = redact_secrets(failover)
 
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -237,7 +288,8 @@ class FlywheelLogger:
         source: str | None = None,
     ) -> dict[str, Any] | None:
         """Grava um `RouteResult` no JSONL (por padrão quando respondido por teacher)."""
-        chosen_source = source or ("teacher" if result.provider in {"gemini", "qwen"} else "user")
+        is_teacher = result.provider in (*EXTERNAL_PROVIDER_NAMES, "qwen")
+        chosen_source = source or ("teacher" if is_teacher else "user")
         if not result.question.strip() or not result.answer.strip():
             return None
         return self.log_record(
@@ -252,6 +304,7 @@ class FlywheelLogger:
             provider_label=result.provider_label,
             escalated=result.escalated,
             escalation_reason=result.escalation_reason,
+            failover=result.failover,
         )
 
     def count_records(self) -> tuple[int, int]:
@@ -702,6 +755,7 @@ class OpenAICompatProvider:
         preset = OPENAI_COMPAT_PRESETS.get(name, {})
         self.name = name
         self.display_name = display_name or str(preset.get("display") or name)
+        key_env_used = ""
         if api_key is not None:
             self.api_key = api_key.strip()
         else:
@@ -710,13 +764,18 @@ class OpenAICompatProvider:
                 val = os.environ.get(env_name, "").strip()
                 if val:
                     env_key = val
+                    key_env_used = env_name
                     break
             self.api_key = env_key
         url_env = str(preset.get("url_env") or "")
         model_env = str(preset.get("model_env") or "")
+        # O endereço padrão depende de qual chave foi achada (ex.: OPENROUTER_API_KEY)
+        default_url = dict(preset.get("key_default_urls") or {}).get(
+            key_env_used, str(preset.get("default_url") or "https://api.openai.com/v1")
+        )
         self.base_url = (
             (base_url or (os.environ.get(url_env, "").strip() if url_env else ""))
-            or str(preset.get("default_url") or "https://api.openai.com/v1")
+            or default_url
         ).rstrip("/")
         self.model_name = (
             (model_name or (os.environ.get(model_env, "").strip() if model_env else ""))
@@ -886,9 +945,8 @@ class HybridRouter:
         if result.provider not in (*EXTERNAL_PROVIDER_NAMES, "qwen"):
             return
         uses_private_note = uses_private_docs(result, private_docs)
-        # Professores externos (Gemini, Groq, Grok, DeepSeek, OpenAI) entram aprovados
-        # (rating=1); Qwen local fica pendente (rating=0) até aprovação manual pelo botão 👍.
-        auto_rating = 0 if result.provider == "qwen" else 1
+        # Só o Gemini entra aprovado; os demais ficam pendentes até o botão 👍
+        auto_rating = auto_rating_for(result.provider)
         self.flywheel_logger.log_route(result, private=uses_private_note, rating=auto_rating)
 
     def route(
@@ -1071,14 +1129,14 @@ class HybridRouter:
             if not (answer or "").strip():
                 failures.append(f"{provider.label} devolveu resposta vazia")
                 continue
-            full_reason = reason if not failures else f"{reason} · " + " · ".join(failures)
             out = RouteResult(
                 question=question,
                 answer=answer,
                 provider=provider.name,
                 provider_label=provider.label,
                 escalated=True,
-                escalation_reason=full_reason,
+                escalation_reason=reason,
+                failover=" · ".join(failures) or None,
                 steps=local_res.steps if local_res is not None else [],
                 full_trace=local_res.full_trace if local_res is not None else "",
                 elapsed_sec=time.perf_counter() - t0,

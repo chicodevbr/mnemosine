@@ -28,6 +28,7 @@ from mnemosine.agents.router import (
     MnemosineLocalProvider,
     OpenAICompatProvider,
     QwenLocalProvider,
+    auto_rating_for,
     build_openai_compat_providers,
     filter_grounded_snippets,
     is_kb_grounded,
@@ -88,6 +89,38 @@ class CodingTurnResult:
     escalation_reason: str | None = None
     tool_events: list[CodingToolEvent] = field(default_factory=list)
     elapsed_sec: float = 0.0
+    failover: str | None = None
+
+    @property
+    def display_reason(self) -> str | None:
+        """Motivo para mostrar na tela: escalada e, se houve, as APIs que falharam."""
+        return " · ".join(p for p in (self.escalation_reason, self.failover) if p) or None
+
+
+class TurnInterruptedError(RuntimeError):
+    """A API caiu no meio de um turno que já tinha executado ferramentas no workspace.
+
+    O failover não passa essa tarefa para outra API: a próxima recomeçaria do zero e
+    repetiria edições e comandos que já aconteceram.
+    """
+
+    def __init__(self, message: str, events: list[CodingToolEvent]) -> None:
+        super().__init__(message)
+        self.events = events
+
+
+# Limite do resumo compartilhado entre provedores (cada um recebe o texto em todo turno)
+_SHARED_ANSWER_CHARS = 2000
+
+
+def summarize_tool_events(events: list[CodingToolEvent]) -> str:
+    """Resumo curto das ações: `write_file(a.txt) [ok]; run_command(pytest) [cancelado]`."""
+    parts: list[str] = []
+    for ev in events:
+        alvo = ev.args.get("path") or ev.args.get("command") or ev.args.get("pattern") or ""
+        estado = "ok" if ev.approved else "cancelado"
+        parts.append(f"{ev.tool_name}({str(alvo)[:60]}) [{estado}]")
+    return "; ".join(parts)
 
 
 def is_workspace_task(question: str) -> bool:
@@ -115,6 +148,11 @@ class GeminiCodingAgent:
     def reset(self) -> None:
         """Limpa o histórico multi-turn da sessão atual."""
         self.history.clear()
+
+    def add_text_turn(self, question: str, answer: str) -> None:
+        """Acrescenta um turno em texto puro (resumo de um turno feito por outro provedor)."""
+        self.history.append({"role": "user", "parts": [{"text": question}]})
+        self.history.append({"role": "model", "parts": [{"text": answer}]})
 
     def _call_gemini(self, contents: list[dict[str, Any]]) -> dict[str, Any]:
         if not self.provider.is_configured:
@@ -242,10 +280,19 @@ class GeminiCodingAgent:
                     )
 
                 self.history.append({"role": "user", "parts": response_parts})
-        except Exception:
+        except Exception as exc:
+            # Fecha o turno no histórico: um turno pela metade (chamada de ferramenta sem
+            # resposta final) deixaria a conversa num estado que a API pode recusar.
+            del self.history[history_len_before:]
             if not events:
-                del self.history[history_len_before:]
-            raise
+                raise
+            resumo = summarize_tool_events(events)
+            self.add_text_turn(question, f"[Turno interrompido por erro depois de: {resumo}]")
+            raise TurnInterruptedError(
+                f"{self.provider.label} caiu no meio da tarefa depois de {len(events)} "
+                f"ação(ões) no workspace ({resumo}): {exc}",
+                events,
+            ) from exc
 
         return (
             "Atingi o limite máximo de passos de ferramenta neste turno. "
@@ -272,6 +319,11 @@ class OpenAICompatCodingAgent:
 
     def reset(self) -> None:
         self.history.clear()
+
+    def add_text_turn(self, question: str, answer: str) -> None:
+        """Acrescenta um turno em texto puro (resumo de um turno feito por outro provedor)."""
+        self.history.append({"role": "user", "content": question})
+        self.history.append({"role": "assistant", "content": answer})
 
     def _call_api(self) -> dict[str, Any]:
         sys_msg = {
@@ -375,10 +427,19 @@ class OpenAICompatCodingAgent:
                     self.history.append(
                         {"role": "tool", "tool_call_id": call_id, "content": output}
                     )
-        except Exception:
+        except Exception as exc:
+            # Fecha o turno no histórico: um turno pela metade (chamada de ferramenta sem
+            # resposta final) deixaria a conversa num estado que a API pode recusar.
+            del self.history[history_len_before:]
             if not events:
-                del self.history[history_len_before:]
-            raise
+                raise
+            resumo = summarize_tool_events(events)
+            self.add_text_turn(question, f"[Turno interrompido por erro depois de: {resumo}]")
+            raise TurnInterruptedError(
+                f"{self.provider.label} caiu no meio da tarefa depois de {len(events)} "
+                f"ação(ões) no workspace ({resumo}): {exc}",
+                events,
+            ) from exc
 
         return (
             "Atingi o limite máximo de passos de ferramenta neste turno. "
@@ -500,6 +561,7 @@ class HybridCodingCLI:
         rejected: str | None = None,
         escalated: bool = False,
         escalation_reason: str | None = None,
+        failover: str | None = None,
     ) -> None:
         """Grava escaladas do CLI no Flywheel (sem vazar notas pessoais nem arquivos longos)."""
         if self.flywheel_logger is None:
@@ -517,14 +579,35 @@ class HybridCodingCLI:
             prompt=question,
             response=stored_response,
             source="teacher",
-            rating=1,
+            rating=auto_rating_for(provider_name),
             private=uses_private,
             rejected=rejected,
             provider=provider_name,
             provider_label=provider_label,
             escalated=escalated,
             escalation_reason=escalation_reason,
+            failover=failover,
         )
+
+    def _share_turn(
+        self,
+        winner: str,
+        question: str,
+        answer: str,
+        events: list[CodingToolEvent] | None = None,
+    ) -> None:
+        """Conta aos outros provedores o que aconteceu neste turno.
+
+        Cada API tem o próprio histórico. Sem isso, depois de um failover (ou de um `/groq`
+        seguido de `/auto`), a próxima pergunta volta para o Gemini, que não viu o turno.
+        """
+        text = answer[:_SHARED_ANSWER_CHARS]
+        if events:
+            label = self.coding_agents[winner].provider.label
+            text += f"\n\n[Ações executadas por {label}: {summarize_tool_events(events)}]"
+        for name, agent in self.coding_agents.items():
+            if name != winner:
+                agent.add_text_turn(question, text)
 
     def _run_external_failover(
         self,
@@ -553,16 +636,25 @@ class HybridCodingCLI:
                 answer, events = agent.run_turn(
                     question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
                 )
+            except TurnInterruptedError as exc:
+                # Já mexeu no workspace: outra API recomeçaria do zero e repetiria as ações
+                self._share_turn(
+                    name,
+                    question,
+                    f"[Turno interrompido: {prov.label} caiu depois de "
+                    f"{summarize_tool_events(exc.events)}]",
+                )
+                raise RuntimeError(
+                    f"{exc}\nA tarefa não foi passada para outra API para não repetir o que já "
+                    "foi feito. Confira os arquivos e peça para continuar."
+                ) from exc
             except Exception as exc:
                 failures.append(f"{prov.label} falhou: {exc}")
                 continue
 
             effective_reason = "tarefa de código/workspace" if events else base_reason
-            full_reason = (
-                effective_reason
-                if not failures
-                else f"{effective_reason} · failover ({'; '.join(failures)})"
-            )
+            failover = "; ".join(failures) or None
+            self._share_turn(name, question, answer, events)
             self._log_teacher_turn(
                 provider_name=prov.name,
                 provider_label=prov.label,
@@ -572,7 +664,8 @@ class HybridCodingCLI:
                 private_docs=private_docs,
                 rejected=rejected,
                 escalated=True,
-                escalation_reason=full_reason,
+                escalation_reason=effective_reason,
+                failover=failover,
             )
             return CodingTurnResult(
                 question=question,
@@ -580,7 +673,8 @@ class HybridCodingCLI:
                 provider=prov.name,
                 provider_label=prov.label,
                 escalated=True,
-                escalation_reason=full_reason,
+                escalation_reason=effective_reason,
+                failover=failover,
                 tool_events=events,
                 elapsed_sec=time.perf_counter() - t0,
             )
@@ -650,6 +744,7 @@ class HybridCodingCLI:
             answer, events = agent.run_turn(
                 question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
             )
+            self._share_turn(mode, question, answer, events)
             reason = (
                 "tarefa de código/workspace" if (events or is_workspace_task(question)) else None
             )

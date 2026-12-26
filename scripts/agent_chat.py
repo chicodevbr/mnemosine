@@ -225,7 +225,7 @@ def main() -> None:
             return
         if args.show_trace and res.full_trace:
             print(f"\n[Traço ({res.elapsed_sec:.2f}s)]\n{res.full_trace}")
-        extra = f" | escalado: {res.escalation_reason}" if res.escalated else ""
+        extra = f" | escalado: {res.display_reason}" if res.escalated else ""
         print(
             f"Assistente [{res.provider_label}]: {res.answer}  "
             f"({res.elapsed_sec:.2f}s | tools={len(res.steps)}{extra})"
