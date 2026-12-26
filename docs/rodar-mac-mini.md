@@ -190,7 +190,7 @@ Em **Preferências do Sistema → Economizador de Energia**:
 Para usar o Mnemosine direto no terminal do Mac mini (lendo arquivos, buscando código, editando com prévia de *diff* colorido e rodando `pytest`/`git` com confirmação `[s/N]`), instale o comando `mnemosine` uma vez:
 
 ```bash
-uv tool install --editable ~/repos/mnemosine
+uv tool install --editable .
 ```
 
 Depois, de **qualquer pasta**:
@@ -202,7 +202,7 @@ mnemosine -p "Liste os arquivos em scripts/ e resuma o que cada um faz"
 mnemosine --mostrar-config      # de onde vieram configuração, modelo e notas
 ```
 
-- **Editável:** o comando roda o código do repositório. Um `git pull` já atualiza o CLI; só reinstale (`uv tool install --editable --reinstall ~/repos/mnemosine`) se mudarem as dependências.
+- **Editável:** o comando roda o código do repositório. Um `git pull` já atualiza o CLI; só reinstale (`uv tool install --editable --reinstall .`) se mudarem as dependências.
 - **Configuração:** em modo editável, o `deploy/macmini/mnemosine.env` do repositório e o modelo em `runs/332m/` continuam valendo, de qualquer pasta. Para uma configuração só do terminal, crie `~/.config/mnemosine/mnemosine.env`; ela vence a do repositório (e o shell vence as duas). Também dá para apontar outro arquivo com `--config` ou `MNEMOSINE_ENV_FILE`.
 - **Modelo em outro lugar:** `MNEMOSINE_CKPT`, `MNEMOSINE_TOKENIZER` e `MNEMOSINE_NOTES_DIR`, ou `MNEMOSINE_HOME` apontando para uma pasta com `tool_agent_int8.pt`, `tokenizer.json` e `notas/`.
 - **Sem instalar:** dentro do repositório, `uv run mnemosine` (ou o antigo `uv run --no-sync python scripts/mnemosine_cli.py`) continua funcionando.
