@@ -100,7 +100,7 @@ class GeminiCodingAgent:
         toolbox: WorkspaceToolbox,
         *,
         max_tool_rounds: int = 12,
-        max_output_tokens: int = 2048,
+        max_output_tokens: int = 8192,
     ) -> None:
         self.provider = provider
         self.toolbox = toolbox

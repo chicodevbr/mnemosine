@@ -507,7 +507,7 @@ class GeminiAPIProvider:
         model_name: str | None = None,
         timeout: float = 45.0,
         temperature: float = 0.2,
-        max_output_tokens: int = 1024,
+        max_output_tokens: int = 2048,
         thinking_level: str | None = None,
         max_retries: int = 1,
         retry_wait_sec: float = 2.0,
