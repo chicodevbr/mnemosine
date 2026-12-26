@@ -91,6 +91,8 @@ def main() -> None:
         step=int(payload.get("step", 0)),
         best_val_loss=payload.get("best_val_loss"),
         quantize_embeddings=quant_emb,
+        # Mantém metadados como `agent_protocol` (o app escolhe o prompt por eles)
+        extra=payload.get("extra"),
     )
     int8_disk_mb = out_path.stat().st_size / (1024**2)
 

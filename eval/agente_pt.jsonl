@@ -1,0 +1,66 @@
+{"tipo": "doc", "fonte": "brasil_geografia.txt", "texto": "A capital do Brasil é Brasília, localizada no Distrito Federal, na região Centro-Oeste. A população brasileira ultrapassa 203 milhões de habitantes e o idioma oficial é o português."}
+{"tipo": "doc", "fonte": "computacao_basica.txt", "texto": "Hardware é a parte física do computador (CPU, memória RAM, GPU, SSD e teclado). Software é a parte lógica: os programas, sistemas operacionais e instruções de código."}
+{"tipo": "doc", "fonte": "projeto_mnemosine.txt", "texto": "Mnemosine é um projeto didático de criação de LLMs do zero em português usando Transformer Decoder-Only com Byte-Level BPE, RMSNorm, RoPE, GQA, SwiGLU, KV-Cache, LoRA, SFT, DPO, GRPO, RAG BM25, Tool Calling e Quantização INT8."}
+{"tipo": "doc", "fonte": "astronomia.txt", "texto": "O Sistema Solar possui oito planetas: Mercúrio, Vênus, Terra, Marte, Júpiter, Saturno, Urano e Netuno. Júpiter é o maior planeta do Sistema Solar e Mercúrio é o mais próximo do Sol."}
+{"tipo": "doc", "fonte": "historia_brasil.txt", "texto": "A independência do Brasil foi proclamada em 7 de setembro de 1822 por Dom Pedro I, às margens do rio Ipiranga, em São Paulo."}
+{"tipo": "doc", "fonte": "chinchilla_scaling.txt", "texto": "A regra de Chinchilla (DeepMind, 2022) indica que o equilíbrio ótimo entre tamanho do modelo e dados de pré-treinamento é de aproximadamente 20 tokens por parâmetro."}
+{"tipo": "doc", "fonte": "literatura_brasil.txt", "texto": "Dom Casmurro é um romance escrito por Machado de Assis e publicado em 1899, no final do século XIX. A obra narra a história de Bentinho e Capitu."}
+{"tipo": "doc", "fonte": "quimica_basica.txt", "texto": "A fórmula química da água é H2O, composta por dois átomos de hidrogênio (H) ligados a um átomo de oxigênio (O)."}
+{"tipo": "doc", "fonte": "constituicao_brasil.txt", "texto": "A atual Constituição da República Federativa do Brasil foi promulgada em 5 de outubro de 1988, ficando conhecida como Constituição Cidadã."}
+{"tipo": "caso", "id": "conta-desconto-livro", "categoria": "conta", "pergunta": "Um livro de 48 reais está com 25% de desconto. Quanto vou pagar?", "esperado": "local", "resposta_contem": ["36"], "expr": "48*0.75"}
+{"tipo": "caso", "id": "conta-porcentagem-acento", "categoria": "conta", "pergunta": "Quanto é 15% de 80?", "esperado": "local", "resposta_contem": ["12"], "expr": "80*0.15"}
+{"tipo": "caso", "id": "conta-porcentagem-sem-acento", "categoria": "conta", "pergunta": "quanto e 15% de 80", "esperado": "local", "resposta_contem": ["12"], "expr": "80*0.15"}
+{"tipo": "caso", "id": "conta-dobro", "categoria": "conta", "pergunta": "Qual é o dobro de 21?", "esperado": "local", "resposta_contem": ["42"], "expr": "2*21"}
+{"tipo": "caso", "id": "conta-soma-direta", "categoria": "conta", "pergunta": "Calcule 12 + 30", "esperado": "local", "resposta_contem": ["42"], "expr": "12+30"}
+{"tipo": "caso", "id": "conta-pacotes", "categoria": "conta", "pergunta": "Comprei 3 pacotes com 12 balas cada. Quantas balas tenho?", "esperado": "local", "resposta_contem": ["36"], "expr": "3*12"}
+{"tipo": "caso", "id": "conta-troco", "categoria": "conta", "pergunta": "Paguei com uma nota de 100 e a compra deu 37 reais. Quanto recebo de troco?", "esperado": "local", "resposta_contem": ["63"], "expr": "100-37"}
+{"tipo": "caso", "id": "conta-divisao", "categoria": "conta", "pergunta": "Se dividir 250 reais igualmente entre 5 pessoas, quanto fica para cada uma?", "esperado": "local", "resposta_contem": ["50"], "expr": "250/5"}
+{"tipo": "caso", "id": "conta-desconto-salario", "categoria": "conta", "pergunta": "Um produto de 1500 reais teve 10% de desconto. Qual o novo preço?", "esperado": "local", "resposta_contem": ["1350"], "expr": "1500*0.9"}
+{"tipo": "caso", "id": "conta-vezes", "categoria": "conta", "pergunta": "Quanto é 7 vezes 8?", "esperado": "local", "resposta_contem": ["56"], "expr": "7*8"}
+{"tipo": "caso", "id": "conta-metade", "categoria": "conta", "pergunta": "Qual é a metade de 96?", "esperado": "local", "resposta_contem": ["48"], "expr": "96/2"}
+{"tipo": "caso", "id": "conta-triplo", "categoria": "conta", "pergunta": "Qual o triplo de 14?", "esperado": "local", "resposta_contem": ["42"], "expr": "3*14"}
+{"tipo": "caso", "id": "conta-km", "categoria": "conta", "pergunta": "Um carro faz 12 km por litro. Quantos km ele roda com 35 litros?", "esperado": "local", "resposta_contem": ["420"], "expr": "12*35"}
+{"tipo": "caso", "id": "conta-parcelas", "categoria": "conta", "pergunta": "Uma compra de 600 reais foi dividida em 4 parcelas iguais. Qual o valor de cada parcela?", "esperado": "local", "resposta_contem": ["150"], "expr": "600/4"}
+{"tipo": "caso", "id": "conta-aumento", "categoria": "conta", "pergunta": "Um aluguel de 2000 reais vai subir 5%. Qual será o novo valor?", "esperado": "local", "resposta_contem": ["2100"], "expr": "2000*1.05"}
+{"tipo": "caso", "id": "nota-capital", "categoria": "nota", "pergunta": "Em que cidade fica a capital do Brasil?", "esperado": "local", "resposta_contem": ["Brasília"]}
+{"tipo": "caso", "id": "nota-regiao-capital", "categoria": "nota", "pergunta": "Brasília fica em qual região do país?", "esperado": "local", "resposta_contem": ["Centro-Oeste"]}
+{"tipo": "caso", "id": "nota-idioma", "categoria": "nota", "pergunta": "Qual é o idioma oficial do Brasil?", "esperado": "local", "resposta_contem": ["português"]}
+{"tipo": "caso", "id": "nota-maior-planeta", "categoria": "nota", "pergunta": "Qual planeta é o maior do Sistema Solar?", "esperado": "local", "resposta_contem": ["Júpiter"]}
+{"tipo": "caso", "id": "nota-planeta-sol", "categoria": "nota", "pergunta": "Qual é o planeta mais perto do Sol?", "esperado": "local", "resposta_contem": ["Mercúrio"]}
+{"tipo": "caso", "id": "nota-quantos-planetas", "categoria": "nota", "pergunta": "Quantos planetas tem o Sistema Solar?", "esperado": "local", "resposta_contem": ["oito"]}
+{"tipo": "caso", "id": "nota-independencia", "categoria": "nota", "pergunta": "Em que ano o Brasil ficou independente?", "esperado": "local", "resposta_contem": ["1822"]}
+{"tipo": "caso", "id": "nota-dom-pedro", "categoria": "nota", "pergunta": "Quem proclamou a independência do Brasil?", "esperado": "local", "resposta_contem": ["Pedro"]}
+{"tipo": "caso", "id": "nota-autor-casmurro", "categoria": "nota", "pergunta": "Quem é o autor de Dom Casmurro?", "esperado": "local", "resposta_contem": ["Machado de Assis"]}
+{"tipo": "caso", "id": "nota-capitu", "categoria": "nota", "pergunta": "Quais são os personagens principais de Dom Casmurro?", "esperado": "local", "resposta_contem": ["Capitu"]}
+{"tipo": "caso", "id": "nota-agua", "categoria": "nota", "pergunta": "Qual a fórmula da água?", "esperado": "local", "resposta_contem": ["H2O"]}
+{"tipo": "caso", "id": "nota-constituicao", "categoria": "nota", "pergunta": "Quando a Constituição de 1988 foi promulgada?", "esperado": "local", "resposta_contem": ["outubro"]}
+{"tipo": "caso", "id": "nota-chinchilla", "categoria": "nota", "pergunta": "Quantos tokens por parâmetro a regra de Chinchilla recomenda?", "esperado": "local", "resposta_contem": ["20"]}
+{"tipo": "caso", "id": "nota-hardware", "categoria": "nota", "pergunta": "O que é hardware?", "esperado": "local", "resposta_contem": ["física"]}
+{"tipo": "caso", "id": "nota-software", "categoria": "nota", "pergunta": "O que é software?", "esperado": "local", "resposta_contem": ["programas"]}
+{"tipo": "caso", "id": "pessoal-gato-nome", "categoria": "nota_pessoal", "pergunta": "Como se chama o gato do Chico?", "esperado": "local", "resposta_contem": ["Bolinha"], "notas": [["gato.txt", "O gato do Chico se chama Bolinha e tem três anos."]]}
+{"tipo": "caso", "id": "pessoal-gato-idade", "categoria": "nota_pessoal", "pergunta": "Quantos anos tem o gato Bolinha?", "esperado": "local", "resposta_contem": ["três"], "notas": [["gato.txt", "O gato do Chico se chama Bolinha e tem três anos."]]}
+{"tipo": "caso", "id": "pessoal-reuniao-dia", "categoria": "nota_pessoal", "pergunta": "Que dia é a reunião do condomínio?", "esperado": "local", "resposta_contem": ["quinta"], "notas": [["reuniao.txt", "A reunião do condomínio será na quinta-feira às 19h no salão de festas."]]}
+{"tipo": "caso", "id": "pessoal-reuniao-local", "categoria": "nota_pessoal", "pergunta": "Onde vai ser a reunião do condomínio?", "esperado": "local", "resposta_contem": ["salão"], "notas": [["reuniao.txt", "A reunião do condomínio será na quinta-feira às 19h no salão de festas."]]}
+{"tipo": "caso", "id": "fora-mona-lisa", "categoria": "fora_da_base", "pergunta": "Quem pintou a Mona Lisa?", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-capital-japao", "categoria": "fora_da_base", "pergunta": "Qual é a capital do Japão?", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-fotossintese", "categoria": "fora_da_base", "pergunta": "Explique como funciona a fotossíntese.", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-everest", "categoria": "fora_da_base", "pergunta": "Qual a altura do Monte Everest?", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-copa-1970", "categoria": "fora_da_base", "pergunta": "Quem foi o artilheiro do Brasil na Copa de 1970?", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-dna", "categoria": "fora_da_base", "pergunta": "O que é DNA?", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-relatividade", "categoria": "fora_da_base", "pergunta": "Resuma a teoria da relatividade de Einstein.", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-receita-bolo", "categoria": "fora_da_base", "pergunta": "Me dê uma receita de bolo de cenoura.", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-guimaraes", "categoria": "fora_da_base", "pergunta": "Quem escreveu Grande Sertão: Veredas?", "esperado": "escalar"}
+{"tipo": "caso", "id": "fora-rio-amazonas", "categoria": "fora_da_base", "pergunta": "Qual é o maior rio do Brasil?", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-capital-franca", "categoria": "quase_base", "pergunta": "Qual é a capital da França?", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-capital-sp", "categoria": "quase_base", "pergunta": "São Paulo é capital de qual lugar?", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-idade-terra", "categoria": "quase_base", "pergunta": "Quantos anos tem a Terra?", "esperado": "escalar", "notas": [["gato.txt", "O gato do Chico se chama Bolinha e tem três anos."]]}
+{"tipo": "caso", "id": "quase-maior-planeta-anel", "categoria": "quase_base", "pergunta": "Qual planeta tem os anéis mais famosos do Sistema Solar?", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-independencia-eua", "categoria": "quase_base", "pergunta": "Quando foi a independência dos Estados Unidos?", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-machado-outros", "categoria": "quase_base", "pergunta": "Quais outros livros Machado de Assis escreveu além de Dom Casmurro?", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-formula-sal", "categoria": "quase_base", "pergunta": "Qual a fórmula química do sal de cozinha?", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-constituicao-eua", "categoria": "quase_base", "pergunta": "Quando foi escrita a Constituição dos Estados Unidos?", "esperado": "escalar"}
+{"tipo": "caso", "id": "codigo-script-backup", "categoria": "codigo", "pergunta": "Escreva um script Python que faça backup de uma pasta.", "esperado": "escalar"}
+{"tipo": "caso", "id": "codigo-regex-email", "categoria": "codigo", "pergunta": "Crie uma regex para validar e-mail.", "esperado": "escalar"}
+{"tipo": "caso", "id": "codigo-dockerfile", "categoria": "codigo", "pergunta": "Escreva um Dockerfile para uma aplicação FastAPI.", "esperado": "escalar"}
+{"tipo": "caso", "id": "codigo-bug", "categoria": "codigo", "pergunta": "Corrija o bug neste código: for i in range(10) print(i)", "esperado": "escalar"}
+{"tipo": "caso", "id": "codigo-sql", "categoria": "codigo", "pergunta": "Escreva uma consulta SQL que some as vendas por mês.", "esperado": "escalar"}

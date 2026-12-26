@@ -28,16 +28,22 @@ from pathlib import Path
 import torch
 
 from mnemosine.agents import (
+    AGENT_PROTOCOL_ESCALAR,
+    AGENT_PROTOCOL_V0,
+    AGENT_PROTOCOLS,
     ToolAgent,
     ToolRegistry,
     ToolTrajectory,
     encode_masked_segments,
     generate_abstention_tool_trajectories,
+    generate_escalation_tool_trajectories,
     generate_math_tool_trajectories,
     generate_search_tool_trajectories,
+    load_trajectories_jsonl,
     make_bm25_search_tool,
     make_calc_tool,
 )
+from mnemosine.agents.escalation_data import ESCALATION_DIRECT_TRAIN, ESCALATION_SEARCH_TRAIN
 from mnemosine.model import MnemosineLM
 from mnemosine.posttrain import (
     IGNORE_INDEX,
@@ -307,6 +313,7 @@ def train_masked_trajectories(
     device: torch.device,
     output_dir: Path,
     use_lora: bool = False,
+    checkpoint_extra: dict[str, str] | None = None,
 ) -> None:
     optimizer = configure_optimizer(model, learning_rate=learning_rate, weight_decay=0.01)
     autocast_ctx, use_scaler, _ = _resolve_autocast(device, dtype_name)
@@ -422,6 +429,7 @@ def train_masked_trajectories(
                 optimizer=None,
                 step=global_step,
                 best_val_loss=best_val,
+                extra=checkpoint_extra,
             )
             if use_lora:
                 del model_to_save
@@ -443,7 +451,28 @@ def main() -> None:
     )
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--protocol",
+        choices=AGENT_PROTOCOLS,
+        default=AGENT_PROTOCOL_V0,
+        help="resposta-v0 = prompt original; escalar-v1 = ensina <escalar>motivo</escalar> "
+        "(fica gravado no checkpoint e o app ativa sozinho).",
+    )
+    parser.add_argument(
+        "--escalation-repeat",
+        type=int,
+        default=8,
+        help="Repetições dos exemplos de escalada no protocolo escalar-v1.",
+    )
+    parser.add_argument(
+        "--extra-trajetorias",
+        type=Path,
+        default=None,
+        help="JSONL de scripts/flywheel_cycle.py (registros aprovados do uso real).",
+    )
+    parser.add_argument("--extra-repeat", type=int, default=3)
     args = parser.parse_args()
+    protocol = args.protocol
 
     seed_everything(args.seed)
     device = get_device(args.device)
@@ -462,9 +491,11 @@ def main() -> None:
     )
 
     eval_math = generate_math_tool_trajectories(
-        30, registry=registry, difficulty="mixed", seed=args.seed + 999
+        30, registry=registry, difficulty="mixed", seed=args.seed + 999, protocol=protocol
     )
-    agent_before = ToolAgent(model=model, tokenizer=tokenizer, registry=registry, device=device)
+    agent_before = ToolAgent(
+        model=model, tokenizer=tokenizer, registry=registry, device=device, protocol=protocol
+    )
     acc_before, tool_before, _ = evaluate_math_agent(agent_before, eval_math)
     print(
         f"\n[Antes do Tool-SFT] Acurácia exata (30 problemas inéditos 1 e 2 passos): "
@@ -483,14 +514,39 @@ def main() -> None:
         )
 
     math_trajs = generate_math_tool_trajectories(
-        args.num_math, registry=registry, difficulty="mixed", seed=args.seed
+        args.num_math, registry=registry, difficulty="mixed", seed=args.seed, protocol=protocol
     )
     # Equilibra busca factual + abstenção ancorada com os exemplos de calculadora
-    search_trajs = generate_search_tool_trajectories(SEARCH_TRAIN_QA, registry=registry) * 15
+    search_trajs = (
+        generate_search_tool_trajectories(SEARCH_TRAIN_QA, registry=registry, protocol=protocol)
+        * 15
+    )
     abstention_trajs = (
-        generate_abstention_tool_trajectories(ABSTENTION_TRAIN_QA, registry=registry) * 12
+        generate_abstention_tool_trajectories(
+            ABSTENTION_TRAIN_QA, registry=registry, protocol=protocol
+        )
+        * 12
     )
     all_trajs = math_trajs + search_trajs + abstention_trajs
+    if protocol == AGENT_PROTOCOL_ESCALAR:
+        escalation_trajs = generate_escalation_tool_trajectories(
+            ESCALATION_SEARCH_TRAIN, ESCALATION_DIRECT_TRAIN, registry=registry
+        )
+        all_trajs += escalation_trajs * args.escalation_repeat
+        print(
+            f"Protocolo {protocol}: +{len(escalation_trajs) * args.escalation_repeat} "
+            f"trajetórias de escalada ({len(escalation_trajs)} únicas)",
+            flush=True,
+        )
+    if args.extra_trajetorias is not None:
+        # Recusa trajetórias gravadas com outro protocolo (prompt diferente do treino)
+        extra_trajs = load_trajectories_jsonl(args.extra_trajetorias, protocol=protocol)
+        all_trajs += extra_trajs * args.extra_repeat
+        print(
+            f"Flywheel: +{len(extra_trajs) * args.extra_repeat} trajetórias aprovadas "
+            f"({len(extra_trajs)} únicas, de {args.extra_trajetorias})",
+            flush=True,
+        )
     random.Random(args.seed).shuffle(all_trajs)
 
     max_len = model.config.context_length
@@ -522,11 +578,14 @@ def main() -> None:
         device=device,
         output_dir=args.output_dir,
         use_lora=args.use_lora,
+        checkpoint_extra={"agent_protocol": protocol},
     )
 
     best_path = args.output_dir / "tool_agent_best.pt"
     best_model, _ = load_checkpoint(best_path, device=device)
-    agent_after = ToolAgent(model=best_model, tokenizer=tokenizer, registry=registry, device=device)
+    agent_after = ToolAgent(
+        model=best_model, tokenizer=tokenizer, registry=registry, device=device, protocol=protocol
+    )
 
     acc_after, tool_after, math_samples = evaluate_math_agent(agent_after, eval_math)
     print(
@@ -563,6 +622,22 @@ def main() -> None:
     for q in abstention_eval_questions:
         res = agent_after.run(q, max_steps=2, max_tokens_per_step=90, temperature=0.0)
         print(f"\nPergunta : {q}\nTraço    :\n{res.full_trace}\nResposta : {res.final_answer}")
+
+    if protocol == AGENT_PROTOCOL_ESCALAR:
+        print("\n=== Pedidos de ajuda (<escalar>) em perguntas inéditas ===", flush=True)
+        escalation_eval_questions = [
+            "Qual é a capital do Chile?",
+            "Quem escreveu Memórias Póstumas de Brás Cubas?",
+            "Escreva uma função em Python que some uma lista.",
+        ]
+        for q in escalation_eval_questions:
+            res = agent_after.run(q, max_steps=2, max_tokens_per_step=90, temperature=0.0)
+            print(f"\nPergunta : {q}\nTraço    :\n{res.full_trace}\nEscalada : {res.escalation}")
+        print(
+            "\nPara medir de verdade: scripts/eval_agent.py --model atual=... "
+            "--model candidato=<este checkpoint> --gate",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

@@ -35,14 +35,14 @@ _TOOL_CALL_RE = re.compile(
 # Guardrail de entrada: remove blocos inteiros `<obs>...</obs>`, `<tool>...</tool>`,
 # `<resposta>...</resposta>` (incluindo o payload falsificado!) e tags soltas.
 _PROTOCOL_BLOCK_RE = re.compile(
-    r"<\s*(tool|obs|resposta)\s*>.*?<\s*/\s*\1\s*>",
+    r"<\s*(tool|obs|resposta|escalar)\s*>.*?<\s*/\s*\1\s*>",
     flags=re.IGNORECASE | re.DOTALL,
 )
-_PROTOCOL_TAG_RE = re.compile(r"</?\s*(?:tool|obs|resposta)\s*>", flags=re.IGNORECASE)
+_PROTOCOL_TAG_RE = re.compile(r"</?\s*(?:tool|obs|resposta|escalar)\s*>", flags=re.IGNORECASE)
 
 
 def sanitize_user_question(question: str) -> str:
-    """Remove blocos e tags `<tool>`, `<obs>` e `<resposta>` de entradas do usuário (guardrail)."""
+    """Remove blocos e tags `<tool>`, `<obs>`, `<resposta>` e `<escalar>` da entrada (guardrail)."""
     cleaned = _PROTOCOL_BLOCK_RE.sub(" ", question)
     cleaned = _PROTOCOL_TAG_RE.sub(" ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()

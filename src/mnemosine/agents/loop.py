@@ -8,7 +8,12 @@ from typing import Any
 
 import torch
 
-from mnemosine.agents.dataset import build_tool_prompt
+from mnemosine.agents.dataset import (
+    AGENT_PROTOCOL_ESCALAR,
+    AGENT_PROTOCOL_V0,
+    _check_protocol,
+    build_tool_prompt,
+)
 from mnemosine.agents.tools import ToolRegistry, parse_tool_call
 from mnemosine.model import MnemosineLM
 from mnemosine.model.attention import KVCache
@@ -17,6 +22,7 @@ from mnemosine.posttrain.sft import format_chat_prompt
 from mnemosine.tokenizer.base import Tokenizer
 
 _FINAL_ANSWER_RE = re.compile(r"<resposta>(.*?)</resposta>", flags=re.DOTALL | re.IGNORECASE)
+_ESCALATE_RE = re.compile(r"<escalar>(.*?)</escalar>", flags=re.DOTALL | re.IGNORECASE)
 
 
 def _common_prefix_len(a: list[int], b: list[int]) -> int:
@@ -49,6 +55,8 @@ class AgentResult:
     final_answer: str
     steps: list[AgentStep]
     full_trace: str
+    # Motivo escrito em <escalar>...</escalar> (protocolo escalar-v1); None = não pediu ajuda
+    escalation: str | None = None
 
 
 def extract_final_answer(trace: str) -> str:
@@ -59,6 +67,15 @@ def extract_final_answer(trace: str) -> str:
     if "</obs>" in trace:
         return trace.rsplit("</obs>", 1)[-1].strip()
     return trace.strip()
+
+
+def extract_escalation(trace: str) -> str | None:
+    """Motivo do último `<escalar>...</escalar>` do traço (ou `None`)."""
+    matches = _ESCALATE_RE.findall(trace)
+    if not matches:
+        return None
+    motivo = matches[-1].strip()
+    return motivo or "sem motivo"
 
 
 class ToolAgent:
@@ -77,11 +94,15 @@ class ToolAgent:
         tokenizer: Tokenizer,
         registry: ToolRegistry,
         device: str | torch.device = "cpu",
+        protocol: str = AGENT_PROTOCOL_V0,
     ) -> None:
+        _check_protocol(protocol)
         self.device = torch.device(device)
         self.model = model.to(self.device)
         self.tokenizer = tokenizer
         self.registry = registry
+        # Deve ser o mesmo protocolo do treino (veja `agent_protocol_from_payload`)
+        self.protocol = protocol
 
     @torch.no_grad()
     def _generate_until_stop(
@@ -179,8 +200,14 @@ class ToolAgent:
         repetition_penalty: float = 1.05,
     ) -> AgentResult:
         """Executa o loop multi-passo do agente até obter a resposta final."""
-        running_context = format_chat_prompt(build_tool_prompt(question, self.registry))
+        running_context = format_chat_prompt(
+            build_tool_prompt(question, self.registry, self.protocol)
+        )
+        stop_strings: tuple[str, ...] = ("</tool>", "</resposta>")
+        if self.protocol == AGENT_PROTOCOL_ESCALAR:
+            stop_strings += ("</escalar>",)
         trace_parts: list[str] = []
+        generated_parts: list[str] = []  # só o que o modelo escreveu (sem <obs>)
         steps: list[AgentStep] = []
         cache_state: dict[str, Any] = {"ids": [], "kv_caches": None}
 
@@ -193,9 +220,11 @@ class ToolAgent:
                 top_k=top_k,
                 top_p=top_p,
                 repetition_penalty=repetition_penalty,
+                stop_strings=stop_strings,
                 cache_state=cache_state,
             )
             trace_parts.append(chunk)
+            generated_parts.append(chunk)
             running_context += chunk
 
             call = parse_tool_call(chunk)
@@ -217,10 +246,18 @@ class ToolAgent:
             running_context += obs_block
 
         full_trace = "".join(trace_parts).strip()
+        escalation: str | None = None
         final_answer = extract_final_answer(full_trace)
+        if self.protocol == AGENT_PROTOCOL_ESCALAR:
+            # Lê o pedido de ajuda só do texto gerado: um documento ou nota com "<escalar>"
+            # dentro de uma <obs> não pode forçar o envio da pergunta para fora.
+            escalation = extract_escalation("".join(generated_parts))
+            if escalation is not None and not _FINAL_ANSWER_RE.search(full_trace):
+                final_answer = ""  # pediu ajuda: não há resposta local para mostrar
         return AgentResult(
             question=question,
             final_answer=final_answer,
             steps=steps,
             full_trace=full_trace,
+            escalation=escalation,
         )

@@ -27,6 +27,7 @@ from mnemosine.agents import (
     QwenLocalProvider,
     ToolAgent,
     ToolRegistry,
+    agent_protocol_from_payload,
     make_bm25_search_tool,
     make_calc_tool,
 )
@@ -166,7 +167,14 @@ def main() -> None:
             make_bm25_search_tool(retriever, top_k=args.top_k, min_score=args.min_score),
         ]
     )
-    agent = ToolAgent(model=model, tokenizer=tokenizer, registry=registry, device=device)
+    agent = ToolAgent(
+        model=model,
+        tokenizer=tokenizer,
+        registry=registry,
+        device=device,
+        # Mesmo protocolo do treino, lido do checkpoint (checkpoints antigos: resposta-v0)
+        protocol=agent_protocol_from_payload(payload),
+    )
 
     def _retrieve_snippets(question: str) -> list[tuple[str, str]]:
         hits = retriever.search(question, top_k=max(args.top_k, 2))

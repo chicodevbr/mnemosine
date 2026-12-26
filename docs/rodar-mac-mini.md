@@ -133,7 +133,7 @@ A interface web e o `scripts/agent_chat.py` agora vêm com **roteamento híbrido
    - **"Gemini gastou o limite de tokens antes de responder":** os Gemini 3.x raciocinam antes de responder, e esses tokens contam no limite. Defina `GEMINI_THINKING_LEVEL=minimal`.
    - **Qwen demora muito:** baixe o modelo uma vez antes de subir (`uv run --no-sync python -c "from transformers import AutoModelForCausalLM as M; M.from_pretrained('Qwen/Qwen2.5-1.5B-Instruct')"`), para o primeiro uso na interface não incluir o download. Respostas mais curtas: `MNEMOSINE_QWEN_MAX_TOKENS=160`. Mais leve ainda: `MNEMOSINE_QWEN_MODEL=Qwen/Qwen2.5-0.5B-Instruct` (pior em qualidade).
    - **Qwen respondendo com a nota errada:** ele agora só recebe as notas que cobrem a pergunta. Notas sem relação, como a de Brasília numa pergunta sobre a França, ficam de fora.
-5. **Coleta automática para o Mnemosine aprender (*Data Flywheel*):**
+5. **Coleta automática para o Mnemosine aprender (*Data Flywheel*):** o ciclo semanal (preparar, treinar, porta de qualidade e troca) está em [`docs/ciclo-flywheel.md`](ciclo-flywheel.md).
    Ao rodar `./deploy/macmini/iniciar.sh`, toda escalada para **Gemini** ou **Qwen** já é gravada em `runs/332m/flywheel/escalations.jsonl` (com `private=true` automático se usou alguma nota pessoal sua, para não vazar dados privados para o treino). Quando juntar exemplos suficientes, transforme em dataset de SFT/LoRA com:
    ```bash
    uv run python scripts/curate_feedback.py --feedback runs/332m/flywheel/escalations.jsonl --output runs/332m/flywheel/flywheel_sft.jsonl

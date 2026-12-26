@@ -25,8 +25,10 @@ from mnemosine.agents import (
     RouteResult,
     ToolAgent,
     ToolRegistry,
+    agent_protocol_from_payload,
     make_bm25_search_tool,
     make_calc_tool,
+    uses_private_docs,
 )
 from mnemosine.quant import model_memory_bytes, optimize_for_cpu_inference
 from mnemosine.rag import BM25Retriever
@@ -406,7 +408,14 @@ def build_agent_runtime(
     registry = ToolRegistry(
         [make_calc_tool(), make_bm25_search_tool(retriever, top_k=1, min_score=0.5)]
     )
-    agent = ToolAgent(model=model, tokenizer=tokenizer, registry=registry, device=device)
+    agent = ToolAgent(
+        model=model,
+        tokenizer=tokenizer,
+        registry=registry,
+        device=device,
+        # Mesmo protocolo do treino, lido do checkpoint (checkpoints antigos: resposta-v0)
+        protocol=agent_protocol_from_payload(payload),
+    )
     quant = payload.get("quantization") or "fp32"
     ram_mb = model_memory_bytes(model) / (1024**2)
     info = f"{ckpt_path.name} · {quant} ({active_backend}) · {ram_mb:.0f} MB · {device}"
@@ -573,7 +582,9 @@ def create_demo() -> Any:
         res = last_result[0]
         if res is None:
             return "⚠️ Nenhuma resposta ainda para salvar.", _flywheel_markdown()
-        flywheel_logger.log_route(res, rating=1, verified=True, private=False)
+        # Nota pessoal nunca vira treino: antes ia sempre com private=False
+        private = uses_private_docs(res, {n for n, _ in custom_docs})
+        flywheel_logger.log_route(res, rating=1, verified=True, private=private)
         return (
             f"✅ Última resposta ({res.provider_label}) marcada como verificada no flywheel!",
             _flywheel_markdown(),
