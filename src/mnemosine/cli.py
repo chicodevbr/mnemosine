@@ -629,7 +629,7 @@ def main(argv: list[str] | None = None) -> None:
                     "  /mnemosine  Força Mnemosine 332M local\n"
                     "  /qwen       Força Qwen local offline\n"
                     "  /gemini     Força Google Gemini (arquivos, diff, terminal)\n"
-                    "  /groq       Força Groq (Llama 3.3 70B, tier grátis rápido)\n"
+                    "  /groq       Força Groq (openai/gpt-oss-120b, tier grátis rápido)\n"
                     "  /deepseek   Força DeepSeek (deepseek-chat)\n"
                     "  /grok       Força xAI Grok (grok-3-mini)\n"
                     "  /openai     Força endpoint OpenAI-compatible (OpenAI/OpenRouter/Ollama)\n"

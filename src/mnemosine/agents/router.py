@@ -114,7 +114,7 @@ OPENAI_COMPAT_PRESETS: dict[str, dict[str, Any]] = {
         "key_envs": ("GROQ_API_KEY",),
         "model_env": "GROQ_MODEL",
         "url_env": "GROQ_BASE_URL",
-        "default_model": "llama-3.3-70b-versatile",
+        "default_model": "openai/gpt-oss-120b",
         "default_url": "https://api.groq.com/openai/v1",
     },
     "grok": {
