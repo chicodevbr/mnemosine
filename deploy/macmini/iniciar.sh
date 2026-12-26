@@ -42,6 +42,14 @@ for f in "$MNEMOSINE_CKPT" "$MNEMOSINE_TOKENIZER"; do
     fi
 done
 
+UV_EXTRA_ARGS=()
+if [ "${MNEMOSINE_ENABLE_QWEN:-0}" = "1" ]; then
+    UV_EXTRA_ARGS+=(--extra hf)
+elif [ -x "$REPO_DIR/.venv/bin/python" ] && "$REPO_DIR/.venv/bin/python" -c "import transformers" >/dev/null 2>&1; then
+    # Preserva o extra `hf` instalado via `uv sync --extra hf` sem deixar o `uv run` removê-lo
+    UV_EXTRA_ARGS+=(--no-sync)
+fi
+
 echo "$(date '+%Y-%m-%d %H:%M:%S') iniciando Mnemosine em $MNEMOSINE_HOST:${PORT:-7860}" \
     "(backend=${MNEMOSINE_CPU_BACKEND:-auto})"
-exec "$UV_BIN" run --with "$GRADIO_SPEC" python spaces/mnemosine/app.py
+exec "$UV_BIN" run "${UV_EXTRA_ARGS[@]}" --with "$GRADIO_SPEC" python spaces/mnemosine/app.py
