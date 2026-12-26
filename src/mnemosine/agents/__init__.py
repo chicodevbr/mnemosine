@@ -6,7 +6,9 @@ from mnemosine.agents.coding_agent import (
     GeminiCodingAgent,
     HybridCodingCLI,
     OpenAICompatCodingAgent,
+    TurnInterruptedError,
     is_workspace_task,
+    summarize_tool_events,
 )
 from mnemosine.agents.dataset import (
     AGENT_PROTOCOL_ESCALAR,
@@ -46,6 +48,7 @@ from mnemosine.agents.router import (
     build_openai_compat_providers,
     mnemosine_abstained,
     parse_provider_chain,
+    redact_secrets,
     should_pre_escalate,
     uses_private_docs,
 )
@@ -104,6 +107,7 @@ __all__ = [
     "OpenAICompatProvider",
     "build_openai_compat_providers",
     "parse_provider_chain",
+    "redact_secrets",
     "HybridRouter",
     "should_pre_escalate",
     "mnemosine_abstained",
@@ -114,6 +118,8 @@ __all__ = [
     "CodingTurnResult",
     "GeminiCodingAgent",
     "OpenAICompatCodingAgent",
+    "TurnInterruptedError",
+    "summarize_tool_events",
     "HybridCodingCLI",
     "is_workspace_task",
 ]
