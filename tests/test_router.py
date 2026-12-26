@@ -433,3 +433,237 @@ def test_auto_mode_escalates_partial_bm25_false_positive_like_sao_paulo() -> Non
     assert res_br.provider == "mnemosine"
     assert res_br.escalated is False
     assert len(mn.calls) == 1
+
+
+# ---------------------------------------------------------------------------------------
+# Inconsistências de escalada encontradas rodando no Mac mini
+# ---------------------------------------------------------------------------------------
+
+
+class _FailingGemini(_StubGemini):
+    def ask(
+        self,
+        question: str,
+        context_snippets: list[tuple[str, str]] | None = None,
+    ) -> str:
+        self.calls.append((question, context_snippets))
+        raise RuntimeError("Erro HTTP 429 na API Gemini: quota esgotada")
+
+
+def _abstaining_mnemosine(frase: str) -> _StubMnemosine:
+    return _StubMnemosine(AgentResult("q", frase, [], ""))
+
+
+@pytest.mark.parametrize(
+    "frase",
+    [
+        # Frases de abstenção usadas no treino do agente (scripts/train_tool_agent.py)
+        "Não encontrei essa informação nos documentos disponíveis.",
+        "Não tenho informações sobre eventos fictícios ou futuros.",
+        "Os documentos consultados não informam o clima em tempo real em Brasília.",
+        # Variações sem acento e genéricas
+        "nao encontrei nada sobre isso",
+        "Não sei responder.",
+    ],
+)
+def test_todas_as_frases_de_abstencao_do_treino_escalam(frase: str) -> None:
+    assert mnemosine_abstained(AgentResult("q", frase, [], "")) is not None
+
+
+def test_resposta_com_calc_que_falhou_nao_e_confiavel() -> None:
+    falhou = AgentResult(
+        "Qual a raiz de 144?",
+        "A raiz é 14.",
+        [
+            AgentStep(
+                "<tool>calc(sqrt(144))</tool>", "calc", "sqrt(144)", "Erro: expressão inválida"
+            )
+        ],
+        "",
+    )
+    assert mnemosine_abstained(falhou) is not None
+
+    funcionou = AgentResult(
+        "Quanto é 12 + 30?",
+        "42",
+        [AgentStep("<tool>calc(12 + 30)</tool>", "calc", "12 + 30", "42")],
+        "",
+    )
+    assert mnemosine_abstained(funcionou) is None
+
+
+@pytest.mark.parametrize(
+    ("pergunta", "esperado"),
+    [
+        ("Quanto é 15% de 80?", True),  # com acento: antes caía como texto
+        ("quanto e 15% de 80?", True),
+        ("Quanto é o dobro de 21?", True),
+        ("Calcule 12 + 30", True),
+        ("Um livro custa 48 reais e está com 25% de desconto. Quanto pago?", True),
+        ("Comprei 3 pacotes com 12 balas cada. Quantas balas tenho?", True),
+        ("Em 2022, qual foi o total de votos do Lula?", False),  # 1 número + palavra ambígua
+        ("Qual o país mais populoso em 2024?", False),
+        ("Qual a raiz quadrada de 144?", False),  # a calc local não tem raiz
+        ("Quem escreveu Dom Casmurro?", False),
+    ],
+)
+def test_deteccao_de_conta(pergunta: str, esperado: bool) -> None:
+    from mnemosine.agents.router import is_math_question
+
+    assert is_math_question(pergunta) is esperado
+
+
+def test_verbo_generico_nao_ancora_pergunta_em_nota_pessoal() -> None:
+    from mnemosine.agents.router import filter_grounded_snippets, is_kb_grounded
+
+    nota = [("gato.txt", "O gato do Chico se chama Bolinha e tem três anos.")]
+    privadas = {"gato.txt"}
+    assert not is_kb_grounded("Quantos anos tem a Terra?", nota, private_docs=privadas)
+    assert is_kb_grounded("Como se chama o gato?", nota, private_docs=privadas)
+    assert is_kb_grounded("Quantos anos tem o gato Bolinha?", nota, private_docs=privadas)
+
+    brasilia = [("brasil_geografia.txt", "A capital do Brasil é Brasília, no Centro-Oeste.")]
+    assert filter_grounded_snippets("Qual é a capital da França?", brasilia) == []
+    assert filter_grounded_snippets("Qual é a capital do Brasil?", brasilia) == brasilia
+
+
+def test_qwen_nao_recebe_nota_sem_relacao_com_a_pergunta() -> None:
+    qwen = _StubQwen(reply="Paris.")
+    router = HybridRouter(
+        mnemosine=_abstaining_mnemosine("x"),  # type: ignore[arg-type]
+        qwen=qwen,  # type: ignore[arg-type]
+        retriever_fn=lambda _q: [("brasil_geografia.txt", "A capital do Brasil é Brasília.")],
+    )
+    res = router.route("Qual é a capital da França?", mode="qwen")
+    assert res.answer == "Paris."
+    assert qwen.calls[0][1] == []
+    assert res.context_docs == []
+
+
+def test_gemini_fora_do_ar_no_auto_nao_derruba_a_resposta() -> None:
+    frase = "Não encontrei essa informação nos documentos disponíveis."
+    mn = _abstaining_mnemosine(frase)
+    gem = _FailingGemini()
+
+    # Sem fallback: fica com a resposta do Mnemosine e explica a falha
+    router = HybridRouter(mnemosine=mn, gemini=gem)  # type: ignore[arg-type]
+    res = router.route("Quem pintou a Mona Lisa?", mode="auto")
+    assert res.provider == "mnemosine"
+    assert res.answer == frase
+    assert res.escalation_reason is not None and "429" in res.escalation_reason
+
+    # Com fallback ligado: o Qwen local responde e o motivo registra a falha do Gemini
+    qwen = _StubQwen(reply="Leonardo da Vinci.")
+    router_fb = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=qwen,  # type: ignore[arg-type]
+        gemini=gem,  # type: ignore[arg-type]
+        qwen_fallback=True,
+    )
+    res_fb = router_fb.route("Quem pintou a Mona Lisa?", mode="auto")
+    assert res_fb.provider == "qwen"
+    assert res_fb.answer == "Leonardo da Vinci."
+    assert res_fb.escalated is True
+    assert res_fb.local_answer == frase
+    assert res_fb.escalation_reason is not None and "429" in res_fb.escalation_reason
+
+
+def test_fallback_qwen_tambem_vale_sem_chave_do_gemini() -> None:
+    mn = _abstaining_mnemosine("Não sei.")
+    qwen = _StubQwen(reply="Resposta local do Qwen.")
+    router = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=qwen,  # type: ignore[arg-type]
+        gemini=_StubGemini(configured=False),  # type: ignore[arg-type]
+        qwen_fallback=True,
+    )
+    res = router.route("Explique fotossíntese.", mode="auto")
+    assert res.provider == "qwen"
+
+
+class _FakeGeminiResponse:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self._buf = io.BytesIO(json.dumps(body).encode("utf-8"))
+
+    def read(self) -> bytes:
+        return self._buf.read()
+
+    def __enter__(self) -> _FakeGeminiResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def _gemini_with_body(monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]) -> GeminiAPIProvider:
+    import urllib.request
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout=0.0: _FakeGeminiResponse(body)
+    )
+    return GeminiAPIProvider(api_key="k", model_name="gemini-3.5-flash-lite")
+
+
+def test_gemini_ignora_raciocinio_e_explica_respostas_vazias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    com_raciocinio = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"text": "pensando no problema...", "thought": True},
+                        {"text": "Resposta final."},
+                    ]
+                }
+            }
+        ]
+    }
+    assert _gemini_with_body(monkeypatch, com_raciocinio).ask("oi") == "Resposta final."
+
+    cortada = {
+        "candidates": [{"content": {"parts": [{"text": "Começo"}]}, "finishReason": "MAX_TOKENS"}]
+    }
+    assert "cortada" in _gemini_with_body(monkeypatch, cortada).ask("oi")
+
+    so_raciocinio = {
+        "candidates": [{"content": {"role": "model"}, "finishReason": "MAX_TOKENS"}],
+        "usageMetadata": {"thoughtsTokenCount": 1020},
+    }
+    with pytest.raises(RuntimeError, match="GEMINI_THINKING_LEVEL"):
+        _gemini_with_body(monkeypatch, so_raciocinio).ask("oi")
+
+    bloqueada = {"candidates": [{"finishReason": "SAFETY"}]}
+    with pytest.raises(RuntimeError, match="SAFETY"):
+        _gemini_with_body(monkeypatch, bloqueada).ask("oi")
+
+
+def test_gemini_repete_uma_vez_em_429_e_envia_thinking_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.error
+    import urllib.request
+
+    chamadas: list[dict[str, Any]] = []
+
+    def _urlopen(req: Any, timeout: float = 0.0) -> _FakeGeminiResponse:
+        chamadas.append(json.loads(req.data.decode("utf-8")))
+        if len(chamadas) == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "quota", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
+        return _FakeGeminiResponse({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    provider = GeminiAPIProvider(
+        api_key="k", model_name="gemini-3.5-flash-lite", thinking_level="minimal",
+        retry_wait_sec=0.0,
+    )
+    assert provider.ask("oi") == "ok"
+    assert len(chamadas) == 2
+    assert chamadas[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
+
+    # Sem thinking_level: não manda thinkingConfig (modelos 2.x não aceitam)
+    monkeypatch.delenv("GEMINI_THINKING_LEVEL", raising=False)
+    chamadas.clear()
+    sem_nivel = GeminiAPIProvider(api_key="k", model_name="m", retry_wait_sec=0.0)
+    sem_nivel.ask("oi")
+    assert "thinkingConfig" not in chamadas[-1]["generationConfig"]

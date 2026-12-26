@@ -497,6 +497,8 @@ def create_demo() -> Any:
         gemini=GeminiAPIProvider(),
         retriever_fn=_retrieve_snippets,
         flywheel_logger=flywheel_logger,
+        # MNEMOSINE_QWEN_FALLBACK=1: no modo auto, usa o Qwen local se o Gemini falhar
+        qwen_fallback=os.environ.get("MNEMOSINE_QWEN_FALLBACK", "0").strip() == "1",
     )
     last_result: list[RouteResult | None] = [None]
 

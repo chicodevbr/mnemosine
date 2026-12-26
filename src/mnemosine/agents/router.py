@@ -20,6 +20,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -39,8 +40,9 @@ _GEMINI_ENDPOINT = (
 
 _SYSTEM_PROMPT_PT = (
     "Você é o assistente híbrido do projeto Mnemosine. Responda em português do Brasil de "
-    "forma clara, direta e honesta. Se houver trechos de notas locais do usuário fornecidos "
-    "abaixo, priorize essas informações ao responder."
+    "forma clara, direta e honesta. Se vierem notas locais do usuário junto da pergunta, use "
+    "uma nota só quando ela responder à pergunta, e diga de qual arquivo veio; se as notas "
+    "não tiverem relação com a pergunta, ignore-as. Se não souber, diga que não sabe."
 )
 
 # Sinais objetivos de que o pedido foge do escopo de um modelo de 332M (código / texto longo)
@@ -56,13 +58,18 @@ _PRE_ESCALATE_PATTERNS = (
     ),
 )
 
-# Padrões de abstenção ancorada treinados no Mnemosine 332M
+# Padrões de abstenção do Mnemosine 332M. São aplicados sobre o texto sem acentos e em
+# minúsculas, para pegar também "nao encontrei". Inclui todas as frases de abstenção usadas
+# no treino (`scripts/train_tool_agent.py`), como "Não encontrei essa informação...".
 _ABSTENTION_PATTERNS = (
-    re.compile(r"\bnão\s+tenho\s+(acesso|como|informações?|dados)\b", flags=re.IGNORECASE),
-    re.compile(r"\bnão\s+(consigo|posso)\s+(prever|acessar|responder|informar)\b", re.IGNORECASE),
-    re.compile(r"\bnão\s+informam\b", flags=re.IGNORECASE),
-    re.compile(r"\bnenhum\s+documento\s+relevante\b", flags=re.IGNORECASE),
-    re.compile(r"\bfora\s+d[ao]\s+(base|escopo)\b", flags=re.IGNORECASE),
+    re.compile(r"\bnao\s+tenho\s+(acesso|como|informac(ao|oes)|dados)\b"),
+    re.compile(r"\bnao\s+(consigo|posso)\s+(prever|acessar|responder|informar|saber)\b"),
+    re.compile(r"\bnao\s+(encontrei|achei|localizei)\b"),
+    re.compile(r"\bnao\s+sei\b"),
+    re.compile(r"\bnao\s+(informam|informa|mencionam|menciona)\b"),
+    re.compile(r"\bnao\s+(ha|existe|existem|consta|constam)\s+(informac|dados|registro)"),
+    re.compile(r"\bnenhum\s+documento\s+relevante\b"),
+    re.compile(r"\bfora\s+d[ao]\s+(base|escopo)\b"),
 )
 
 # Palavras interrogativas/genéricas ignoradas ao medir se a pergunta está ancorada na base local
@@ -72,16 +79,30 @@ _QUERY_FILLER_TERMS: frozenset[str] = frozenset(
         "qual", "quais", "como", "explique", "explica", "diga", "fale", "conte",
         "escreveu", "fica", "ficam", "esta", "estao", "lugar", "coisa", "pode",
         "me", "meu", "minha", "meus", "minhas", "sobre", "significa", "serve",
+        # Verbos genéricos: sozinhos não indicam assunto ("Quantos anos tem a Terra?" não
+        # deve casar com a nota "o gato ... tem três anos" só por causa de "tem").
+        "tem", "ter", "tinha", "teve", "sao", "ser", "foi", "era", "faz", "fazer",
+        "existe", "existem", "ha", "vai", "vou", "dizer",
     }
 )
 
-_MATH_QUESTION_RE = re.compile(
-    r"(\d+\s*[\+\-\*\/×÷%]\s*\d+|"
-    r"\d+.*\b(vezes|mais|menos|dividido|desconto|dobro|triplo|metade|quanto\s+pago|"
-    r"quantos?\s+(restam|ficam|possui|tem|tera|terao|sao)|pacotes?|reais|total|soma|calcule)\b|"
-    r"\b(calcule|quanto\s+e|quanto\s+da)\b.*\d+)",
-    flags=re.IGNORECASE,
+# Detecção de conta (sobre texto sem acentos e minúsculo):
+# - expressão explícita ("12 + 30", "3x4") ou porcentagem ("25%", "15 por cento");
+# - palavra que sempre indica conta + pelo menos 1 número ("o dobro de 15");
+# - palavra ambígua ("mais", "total", "reais") só conta com pelo menos 2 números, para que
+#   "Em 2022, qual foi o total de votos?" não vá para a calculadora.
+# Só entra o que a `calc` do Mnemosine resolve: raiz, potência com "^" e "3x4" ela não
+# aceita, então essas perguntas seguem o caminho normal (e podem escalar).
+_MATH_EXPR_RE = re.compile(r"\d\s*[\+\-\*\/×÷]\s*\d|\d\s*%|\bpor\s*cento\b|\bporcento\b")
+_MATH_STRONG_RE = re.compile(
+    r"\b(vezes|dividido|dividida|multiplicado|dobro|triplo|metade|desconto|calcule|calcular|"
+    r"some|soma|subtraia|quanto\s+(e|da|fica))\b"
 )
+_MATH_WEAK_RE = re.compile(
+    r"\b(mais|menos|total|reais|real|restam|ficam|sobram|sobra|pacotes?|cada|pago|custa|"
+    r"quantos?|quantas?)\b"
+)
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
 VALID_MODES = ("auto", "mnemosine", "qwen", "gemini")
 
@@ -192,9 +213,23 @@ class FlywheelLogger:
         return int(stats["records"]), int(stats["approved"])
 
 
+def _plain(text: str) -> str:
+    """Minúsculas e sem acentos, para comparar padrões ("Não sei" == "nao sei")."""
+    decomposed = unicodedata.normalize("NFKD", (text or "").lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def is_math_question(question: str) -> bool:
     """Detecta perguntas aritméticas/problemas de conta que o Mnemosine resolve via `calc`."""
-    return bool(_MATH_QUESTION_RE.search((question or "").strip()))
+    text = _plain(question).strip()
+    n_numbers = len(_NUMBER_RE.findall(text))
+    if n_numbers == 0:
+        return False
+    if _MATH_EXPR_RE.search(text):
+        return True
+    if _MATH_STRONG_RE.search(text):
+        return True
+    return n_numbers >= 2 and bool(_MATH_WEAK_RE.search(text))
 
 
 def is_kb_grounded(
@@ -224,11 +259,30 @@ def is_kb_grounded(
         if len(q_set) == 1:
             if matched == 1:
                 return True
-        elif private_docs and source in private_docs and matched >= 1 and coverage >= 0.5:
-            return True
         elif matched >= 2 and coverage >= 0.5:
             return True
+        # Nota pessoal: basta cobrir mais da metade dos termos ("1 de 2" não basta, senão
+        # "Quantos anos tem a Terra?" fica presa na nota do gato que "tem três anos").
+        elif private_docs and source in private_docs and matched >= 1 and coverage > 0.5:
+            return True
     return False
+
+
+def filter_grounded_snippets(
+    question: str,
+    context_snippets: list[tuple[str, str]],
+    private_docs: set[str] | None = None,
+) -> list[tuple[str, str]]:
+    """Mantém só as notas que cobrem a pergunta (mesmo critério de `is_kb_grounded`).
+
+    Usado para o Qwen local: um modelo de 1,5B tende a responder com a nota anexada mesmo
+    quando ela não tem relação ("capital da França" + nota sobre Brasília -> "Brasília").
+    """
+    return [
+        snippet
+        for snippet in context_snippets
+        if is_kb_grounded(question, [snippet], private_docs=private_docs)
+    ]
 
 
 def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None:
@@ -248,8 +302,18 @@ def mnemosine_abstained(result: AgentResult) -> str | None:
     if not answer:
         return "resposta vazia do modelo local"
 
-    # Se usou `calc`, confiamos na resposta local (calculadora AST exata)
-    used_calc = any(step.tool_name == "calc" for step in result.steps)
+    # Se a `calc` devolveu um resultado, confiamos na resposta local (calculadora AST exata).
+    # Uma `calc` que devolveu "Erro: ..." não conta: a resposta final seria chute.
+    used_calc = any(
+        step.tool_name == "calc" and not step.observation.strip().lower().startswith("erro")
+        for step in result.steps
+    )
+    calc_failed = any(
+        step.tool_name == "calc" and step.observation.strip().lower().startswith("erro")
+        for step in result.steps
+    )
+    if calc_failed and not used_calc:
+        return "a calculadora local não conseguiu resolver a expressão"
     if not used_calc and result.steps:
         all_empty_search = all(
             step.tool_name == "busca"
@@ -259,8 +323,9 @@ def mnemosine_abstained(result: AgentResult) -> str | None:
         if all_empty_search:
             return "nenhum documento relevante na base local"
 
+    plain_answer = _plain(answer)
     for pattern in _ABSTENTION_PATTERNS:
-        if pattern.search(answer):
+        if pattern.search(plain_answer):
             return "Mnemosine se absteve (fora da base local)"
 
     return None
@@ -317,15 +382,20 @@ class QwenLocalProvider:
     def __init__(
         self,
         model_id: str | None = None,
-        max_new_tokens: int = 384,
+        max_new_tokens: int | None = None,
         device: str | None = None,
+        repetition_penalty: float = 1.1,
     ) -> None:
         self.model_id = (
             model_id
             or os.environ.get("MNEMOSINE_QWEN_MODEL", "").strip()
             or DEFAULT_QWEN_MODEL
         )
-        self.max_new_tokens = max_new_tokens
+        # 256 tokens: no i5 do Mac mini o 1,5B gera poucos tokens/s em CPU, e 384 passava de
+        # dois minutos por resposta. Ajustável por MNEMOSINE_QWEN_MAX_TOKENS.
+        env_max = os.environ.get("MNEMOSINE_QWEN_MAX_TOKENS", "").strip()
+        self.max_new_tokens = max_new_tokens or (int(env_max) if env_max.isdigit() else 256)
+        self.repetition_penalty = repetition_penalty
         self.device = device or os.environ.get("MNEMOSINE_QWEN_DEVICE", "cpu").strip() or "cpu"
         self._tokenizer: Any = None
         self._model: Any = None
@@ -384,10 +454,17 @@ class QwenLocalProvider:
 
         inputs = self._tokenizer(prompt_text, return_tensors="pt").to(self.device)
         with torch.no_grad():
+            # Greedy explícito: zera temperature/top_p/top_k do generation_config do Qwen
+            # (senão o transformers avisa que são ignorados) e penaliza repetição, que é o
+            # defeito mais comum de modelos pequenos em greedy.
             output_ids = self._model.generate(
                 **inputs,
                 max_new_tokens=self.max_new_tokens,
                 do_sample=False,
+                temperature=None,
+                top_p=None,
+                top_k=None,
+                repetition_penalty=self.repetition_penalty,
                 pad_token_id=self._tokenizer.eos_token_id,
             )
         new_tokens = output_ids[0, inputs["input_ids"].shape[1] :]
@@ -406,6 +483,9 @@ class GeminiAPIProvider:
         timeout: float = 45.0,
         temperature: float = 0.2,
         max_output_tokens: int = 1024,
+        thinking_level: str | None = None,
+        max_retries: int = 1,
+        retry_wait_sec: float = 2.0,
     ) -> None:
         env_key = (
             os.environ.get("GEMINI_API_KEY", "").strip()
@@ -420,6 +500,17 @@ class GeminiAPIProvider:
         self.timeout = timeout
         self.temperature = temperature
         self.max_output_tokens = max_output_tokens
+        # Os modelos Gemini 3.x "pensam" antes de responder e esses tokens contam no
+        # maxOutputTokens. O 3.5 Flash-Lite já vem no nível mínimo; GEMINI_THINKING_LEVEL
+        # (minimal/low/medium/high) permite fixar o nível. Vazio = padrão do modelo (os 2.x
+        # não aceitam thinkingLevel).
+        self.thinking_level = (
+            thinking_level
+            if thinking_level is not None
+            else os.environ.get("GEMINI_THINKING_LEVEL", "").strip()
+        ) or None
+        self.max_retries = max_retries
+        self.retry_wait_sec = retry_wait_sec
 
     @property
     def is_configured(self) -> bool:
@@ -449,6 +540,8 @@ class GeminiAPIProvider:
                 "maxOutputTokens": self.max_output_tokens,
             },
         }
+        if self.thinking_level:
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
         url = _GEMINI_ENDPOINT.format(model=self.model_name)
         data = json.dumps(payload).encode("utf-8")
         # Passa a chave via cabeçalho HTTP (nunca na URL) para evitar vazamento em logs
@@ -461,27 +554,56 @@ class GeminiAPIProvider:
                 "x-goog-api-key": self.api_key,
             },
         )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="ignore")[:300]
-            raise RuntimeError(f"Erro HTTP {exc.code} na API Gemini: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"Falha de rede ao acessar a API Gemini: {exc.reason}") from exc
+        raw = self._post_with_retry(req)
+        return self._parse_answer(json.loads(raw))
 
-        body = json.loads(raw)
+    def _post_with_retry(self, req: urllib.request.Request) -> str:
+        """Faz o POST; repete `max_retries` vez(es) em 429/500/503 (limite ou instabilidade)."""
+        attempt = 0
+        while True:
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    return str(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="ignore")[:300]
+                if exc.code in {429, 500, 503} and attempt < self.max_retries:
+                    attempt += 1
+                    time.sleep(self.retry_wait_sec * attempt)
+                    continue
+                raise RuntimeError(f"Erro HTTP {exc.code} na API Gemini: {detail}") from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                reason = getattr(exc, "reason", exc)
+                raise RuntimeError(f"Falha de rede ao acessar a API Gemini: {reason}") from exc
+
+    @staticmethod
+    def _parse_answer(body: dict[str, Any]) -> str:
+        """Extrai o texto final, ignorando partes de raciocínio e explicando respostas vazias."""
         candidates = body.get("candidates") or []
         if not candidates:
             block = body.get("promptFeedback", {}).get("blockReason")
             raise RuntimeError(f"API Gemini não retornou resposta (motivo={block!r}).")
 
-        parts = candidates[0].get("content", {}).get("parts") or []
-        texts = [str(p.get("text", "")) for p in parts if "text" in p]
+        candidate = candidates[0]
+        finish = str(candidate.get("finishReason") or "")
+        parts = (candidate.get("content") or {}).get("parts") or []
+        # Partes com `thought: true` são o raciocínio interno, não a resposta
+        texts = [str(p.get("text", "")) for p in parts if "text" in p and not p.get("thought")]
         answer = "".join(texts).strip()
-        if not answer:
-            raise RuntimeError("API Gemini retornou texto vazio.")
-        return answer
+
+        if answer:
+            if finish == "MAX_TOKENS":
+                answer += "\n\n(resposta cortada pelo limite de tokens)"
+            return answer
+        if finish == "MAX_TOKENS":
+            thoughts = (body.get("usageMetadata") or {}).get("thoughtsTokenCount")
+            raise RuntimeError(
+                "API Gemini gastou o limite de tokens antes de responder"
+                + (f" ({thoughts} tokens de raciocínio)" if thoughts else "")
+                + "; use GEMINI_THINKING_LEVEL=minimal ou um limite maior."
+            )
+        if finish in {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION"}:
+            raise RuntimeError(f"API Gemini bloqueou a resposta (motivo={finish}).")
+        raise RuntimeError(f"API Gemini retornou texto vazio (finishReason={finish or '?'}).")
 
 
 class HybridRouter:
@@ -494,12 +616,16 @@ class HybridRouter:
         gemini: GeminiAPIProvider | None = None,
         retriever_fn: Callable[[str], list[tuple[str, str]]] | None = None,
         flywheel_logger: FlywheelLogger | None = None,
+        qwen_fallback: bool = False,
     ) -> None:
         self.mnemosine = mnemosine
         self.qwen = qwen
         self.gemini = gemini
         self.retriever_fn = retriever_fn
         self.flywheel_logger = flywheel_logger
+        # No modo auto, tenta o Qwen local quando o Gemini falha ou não tem chave.
+        # Desligado por padrão: carregar o Qwen custa RAM e dezenas de segundos na 1ª vez.
+        self.qwen_fallback = qwen_fallback
 
     def _retrieve_context(
         self, question: str, include_local_notes: bool
@@ -568,7 +694,11 @@ class HybridRouter:
         if mode == "qwen":
             if self.qwen is None:
                 raise RuntimeError("Provedor Qwen local não está habilitado.")
-            ctx = self._retrieve_context(question, include_local_notes)
+            ctx = filter_grounded_snippets(
+                question,
+                self._retrieve_context(question, include_local_notes),
+                private_docs=private_docs,
+            )
             answer = self.qwen.ask(question, context_snippets=ctx)
             out = RouteResult(
                 question=question,
@@ -601,80 +731,131 @@ class HybridRouter:
             return out
 
         # Modo "auto": Mnemosine 332M para contas e notas ancoradas -> Gemini para o resto
-        gemini_ready = self.gemini is not None and self.gemini.is_configured
         pre_reason = should_pre_escalate(question)
-        if pre_reason is not None and gemini_ready and self.gemini is not None:
-            ctx = self._retrieve_context(question, include_local_notes)
-            answer = self.gemini.ask(question, context_snippets=ctx)
-            out = RouteResult(
-                question=question,
-                answer=answer,
-                provider=self.gemini.name,
-                provider_label=self.gemini.label,
-                escalated=True,
-                escalation_reason=pre_reason,
-                elapsed_sec=time.perf_counter() - t0,
-                context_docs=[src for src, _ in ctx],
+        if pre_reason is not None and self._has_external():
+            return self._escalate(
+                question, pre_reason, t0,
+                include_local_notes=include_local_notes,
+                log_flywheel=log_flywheel,
+                private_docs=private_docs,
             )
-            self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
-            return out
 
-        # Se há buscador BM25 + Gemini ativo e não é conta nem está ancorado nas notas locais,
-        # escala direto pro Gemini (evita resposta errada do 332M em falso positivo parcial do BM25)
+        # Não é conta e as notas locais não cobrem a pergunta: escala sem gastar o 332M
+        # (evita resposta errada em falso positivo parcial do BM25).
         if (
-            gemini_ready
-            and self.gemini is not None
+            self._has_external()
             and self.retriever_fn is not None
             and not is_math_question(question)
         ):
             ctx = self._retrieve_context(question, include_local_notes)
             if not is_kb_grounded(question, ctx, private_docs=private_docs):
-                answer = self.gemini.ask(question, context_snippets=ctx)
-                out = RouteResult(
-                    question=question,
-                    answer=answer,
-                    provider=self.gemini.name,
-                    provider_label=self.gemini.label,
-                    escalated=True,
-                    escalation_reason="fora da base local (sem cobertura nas notas)",
-                    elapsed_sec=time.perf_counter() - t0,
-                    context_docs=[src for src, _ in ctx],
+                return self._escalate(
+                    question, "fora da base local (sem cobertura nas notas)", t0,
+                    include_local_notes=include_local_notes,
+                    log_flywheel=log_flywheel,
+                    private_docs=private_docs,
                 )
-                self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
-                return out
 
         local_res = self.mnemosine.ask(question)
         abstain_reason = mnemosine_abstained(local_res)
-        if abstain_reason is not None and gemini_ready and self.gemini is not None:
-            ctx = self._retrieve_context(question, include_local_notes)
-            answer = self.gemini.ask(question, context_snippets=ctx)
-            out = RouteResult(
-                question=question,
-                answer=answer,
-                provider=self.gemini.name,
-                provider_label=self.gemini.label,
-                escalated=True,
-                escalation_reason=abstain_reason,
-                steps=local_res.steps,
-                full_trace=local_res.full_trace,
-                elapsed_sec=time.perf_counter() - t0,
-                context_docs=[src for src, _ in ctx],
-                local_answer=local_res.final_answer,
+        if abstain_reason is not None:
+            return self._escalate(
+                question, abstain_reason, t0,
+                include_local_notes=include_local_notes,
+                log_flywheel=log_flywheel,
+                private_docs=private_docs,
+                local_res=local_res,
             )
-            self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
-            return out
+        return self._local_result(question, local_res, t0)
 
-        hint: str | None = None
-        if abstain_reason is not None and not gemini_ready:
-            hint = f"{abstain_reason} · configure GEMINI_API_KEY ou troque para Qwen local"
+    # ------------------------------------------------------------------ auxiliares do auto
+
+    def _external_chain(self) -> list[Any]:
+        """Provedores externos na ordem de tentativa do modo auto."""
+        chain: list[Any] = []
+        if self.gemini is not None and self.gemini.is_configured:
+            chain.append(self.gemini)
+        if self.qwen_fallback and self.qwen is not None:
+            chain.append(self.qwen)
+        return chain
+
+    def _has_external(self) -> bool:
+        return bool(self._external_chain())
+
+    def _local_result(
+        self,
+        question: str,
+        local_res: AgentResult,
+        t0: float,
+        note: str | None = None,
+    ) -> RouteResult:
         return RouteResult(
             question=question,
             answer=local_res.final_answer,
             provider=self.mnemosine.name,
             provider_label=self.mnemosine.label,
             escalated=False,
-            escalation_reason=hint,
+            escalation_reason=note,
             steps=local_res.steps,
             full_trace=local_res.full_trace,
             elapsed_sec=time.perf_counter() - t0,
         )
+
+    def _escalate(
+        self,
+        question: str,
+        reason: str,
+        t0: float,
+        *,
+        include_local_notes: bool,
+        log_flywheel: bool,
+        private_docs: set[str] | None,
+        local_res: AgentResult | None = None,
+    ) -> RouteResult:
+        """Tenta Gemini e depois Qwen; se todos falharem, fica com a resposta do Mnemosine.
+
+        Uma fonte que quebra (sem rede, cota 429, Qwen sem `transformers`) não derruba a
+        resposta: a falha vira aviso em `escalation_reason`.
+        """
+        raw_ctx = self._retrieve_context(question, include_local_notes)
+        failures: list[str] = []
+        for provider in self._external_chain():
+            # Qwen 1,5B só recebe notas que cobrem a pergunta; o Gemini lida bem com ruído
+            ctx = (
+                filter_grounded_snippets(question, raw_ctx, private_docs=private_docs)
+                if provider.name == "qwen"
+                else raw_ctx
+            )
+            try:
+                answer = provider.ask(question, context_snippets=ctx)
+            except Exception as exc:  # noqa: BLE001 - qualquer falha da fonte vira aviso
+                failures.append(f"{provider.label} falhou: {exc}")
+                continue
+            if not (answer or "").strip():
+                failures.append(f"{provider.label} devolveu resposta vazia")
+                continue
+            full_reason = reason if not failures else f"{reason} · " + " · ".join(failures)
+            out = RouteResult(
+                question=question,
+                answer=answer,
+                provider=provider.name,
+                provider_label=provider.label,
+                escalated=True,
+                escalation_reason=full_reason,
+                steps=local_res.steps if local_res is not None else [],
+                full_trace=local_res.full_trace if local_res is not None else "",
+                elapsed_sec=time.perf_counter() - t0,
+                context_docs=[src for src, _ in ctx],
+                local_answer=local_res.final_answer if local_res is not None else None,
+            )
+            self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
+            return out
+
+        # Nenhum externo respondeu: devolve o Mnemosine com o motivo e as falhas
+        if local_res is None:
+            local_res = self.mnemosine.ask(question)
+        if failures:
+            note = f"{reason} · " + " · ".join(failures)
+        else:
+            note = f"{reason} · configure GEMINI_API_KEY ou troque para Qwen local"
+        return self._local_result(question, local_res, t0, note=note)
