@@ -28,6 +28,7 @@ from mnemosine.agents.router import (
     MnemosineLocalProvider,
     OpenAICompatProvider,
     QwenLocalProvider,
+    auto_rating_for,
     build_openai_compat_providers,
     filter_grounded_snippets,
     is_kb_grounded,
@@ -88,6 +89,12 @@ class CodingTurnResult:
     escalation_reason: str | None = None
     tool_events: list[CodingToolEvent] = field(default_factory=list)
     elapsed_sec: float = 0.0
+    failover: str | None = None
+
+    @property
+    def display_reason(self) -> str | None:
+        """Motivo para mostrar na tela: escalada e, se houve, as APIs que falharam."""
+        return " · ".join(p for p in (self.escalation_reason, self.failover) if p) or None
 
 
 class TurnInterruptedError(RuntimeError):
@@ -554,6 +561,7 @@ class HybridCodingCLI:
         rejected: str | None = None,
         escalated: bool = False,
         escalation_reason: str | None = None,
+        failover: str | None = None,
     ) -> None:
         """Grava escaladas do CLI no Flywheel (sem vazar notas pessoais nem arquivos longos)."""
         if self.flywheel_logger is None:
@@ -571,13 +579,14 @@ class HybridCodingCLI:
             prompt=question,
             response=stored_response,
             source="teacher",
-            rating=1,
+            rating=auto_rating_for(provider_name),
             private=uses_private,
             rejected=rejected,
             provider=provider_name,
             provider_label=provider_label,
             escalated=escalated,
             escalation_reason=escalation_reason,
+            failover=failover,
         )
 
     def _share_turn(
@@ -644,11 +653,7 @@ class HybridCodingCLI:
                 continue
 
             effective_reason = "tarefa de código/workspace" if events else base_reason
-            full_reason = (
-                effective_reason
-                if not failures
-                else f"{effective_reason} · failover ({'; '.join(failures)})"
-            )
+            failover = "; ".join(failures) or None
             self._share_turn(name, question, answer, events)
             self._log_teacher_turn(
                 provider_name=prov.name,
@@ -659,7 +664,8 @@ class HybridCodingCLI:
                 private_docs=private_docs,
                 rejected=rejected,
                 escalated=True,
-                escalation_reason=full_reason,
+                escalation_reason=effective_reason,
+                failover=failover,
             )
             return CodingTurnResult(
                 question=question,
@@ -667,7 +673,8 @@ class HybridCodingCLI:
                 provider=prov.name,
                 provider_label=prov.label,
                 escalated=True,
-                escalation_reason=full_reason,
+                escalation_reason=effective_reason,
+                failover=failover,
                 tool_events=events,
                 elapsed_sec=time.perf_counter() - t0,
             )

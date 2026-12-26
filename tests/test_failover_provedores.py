@@ -212,3 +212,43 @@ def test_flywheel_nao_grava_chave_colada_no_prompt(tmp_path: Path) -> None:
     gravado = (tmp_path / "esc.jsonl").read_text(encoding="utf-8")
     assert "AIzaSyA123" not in gravado
     assert "[segredo removido]" in gravado
+
+
+def test_flywheel_guarda_motivo_limpo_e_so_aprova_o_gemini_sozinho(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = FlywheelLogger(tmp_path / "esc.jsonl")
+    cli, _ws = _cli(tmp_path, monkeypatch, flywheel=log)
+    gemini_fora = [True]
+
+    def fake(req: Any, timeout: float = 0.0) -> _Resp:
+        if "generativelanguage" in req.full_url:
+            if gemini_fora[0]:
+                raise _http_429(req.full_url)
+            return _texto("gemini", "Resposta do Gemini.")
+        return _texto("groq", "Resposta do Groq.")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    res = cli.ask("explique o que é um decorator em Python", mode="auto")
+    assert res.failover is not None and "429" in res.failover
+    assert res.display_reason is not None and "429" in res.display_reason
+    gemini_fora[0] = False
+    cli.ask("e um context manager?", mode="auto")
+
+    rows = [json.loads(linha) for linha in log.path.read_text(encoding="utf-8").splitlines()]
+    groq, gemini = rows
+    assert groq["provider"] == "groq" and groq["rating"] == 0  # pendente até /aprovar
+    assert "429" not in str(groq["escalation_reason"]) and "429" in groq["failover"]
+    assert gemini["provider"] == "gemini" and gemini["rating"] == 1
+    assert "failover" not in gemini
+
+
+def test_registro_web_de_api_externa_e_professor(tmp_path: Path) -> None:
+    from mnemosine.agents import RouteResult
+
+    log = FlywheelLogger(tmp_path / "esc.jsonl")
+    rec = log.log_route(
+        RouteResult(question="q", answer="a", provider="deepseek", provider_label="DS"),
+        rating=0,
+    )
+    assert rec is not None and rec["source"] == "teacher"  # antes virava "user"

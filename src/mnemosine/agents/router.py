@@ -175,6 +175,24 @@ class RouteResult:
     elapsed_sec: float = 0.0
     context_docs: list[str] = field(default_factory=list)
     local_answer: str | None = None
+    # APIs que falharam antes da que respondeu (ex.: cota 429). Fica fora de
+    # `escalation_reason`, que diz só por que escalou (é ele que o flywheel usa).
+    failover: str | None = None
+
+    @property
+    def display_reason(self) -> str | None:
+        """Motivo para mostrar na tela: escalada e, se houve, as APIs que falharam."""
+        return " · ".join(p for p in (self.escalation_reason, self.failover) if p) or None
+
+
+def auto_rating_for(provider: str) -> int:
+    """Aprovação automática no flywheel: só o Gemini entra aprovado sozinho.
+
+    As outras APIs (Groq, DeepSeek, Grok, OpenAI) e o Qwen local ficam pendentes
+    (`rating=0`) até você aprovar (botão 👍 ou `/aprovar`). Os termos de uso dessas
+    empresas sobre treinar modelos com as respostas são diferentes entre si.
+    """
+    return 1 if provider == "gemini" else 0
 
 
 # Chaves de API e tokens que alguém pode colar num prompt. O flywheel grava por padrão
@@ -231,6 +249,7 @@ class FlywheelLogger:
         provider_label: str = "",
         escalated: bool = False,
         escalation_reason: str | None = None,
+        failover: str | None = None,
     ) -> dict[str, Any]:
         clean_prompt = redact_secrets((prompt or "").strip())
         clean_response = redact_secrets((response or "").strip())
@@ -250,6 +269,8 @@ class FlywheelLogger:
         }
         if rejected:
             record["rejected"] = redact_secrets(rejected.strip())
+        if failover:
+            record["failover"] = redact_secrets(failover)
 
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,7 +288,8 @@ class FlywheelLogger:
         source: str | None = None,
     ) -> dict[str, Any] | None:
         """Grava um `RouteResult` no JSONL (por padrão quando respondido por teacher)."""
-        chosen_source = source or ("teacher" if result.provider in {"gemini", "qwen"} else "user")
+        is_teacher = result.provider in (*EXTERNAL_PROVIDER_NAMES, "qwen")
+        chosen_source = source or ("teacher" if is_teacher else "user")
         if not result.question.strip() or not result.answer.strip():
             return None
         return self.log_record(
@@ -282,6 +304,7 @@ class FlywheelLogger:
             provider_label=result.provider_label,
             escalated=result.escalated,
             escalation_reason=result.escalation_reason,
+            failover=result.failover,
         )
 
     def count_records(self) -> tuple[int, int]:
@@ -922,9 +945,8 @@ class HybridRouter:
         if result.provider not in (*EXTERNAL_PROVIDER_NAMES, "qwen"):
             return
         uses_private_note = uses_private_docs(result, private_docs)
-        # Professores externos (Gemini, Groq, Grok, DeepSeek, OpenAI) entram aprovados
-        # (rating=1); Qwen local fica pendente (rating=0) até aprovação manual pelo botão 👍.
-        auto_rating = 0 if result.provider == "qwen" else 1
+        # Só o Gemini entra aprovado; os demais ficam pendentes até o botão 👍
+        auto_rating = auto_rating_for(result.provider)
         self.flywheel_logger.log_route(result, private=uses_private_note, rating=auto_rating)
 
     def route(
@@ -1107,14 +1129,14 @@ class HybridRouter:
             if not (answer or "").strip():
                 failures.append(f"{provider.label} devolveu resposta vazia")
                 continue
-            full_reason = reason if not failures else f"{reason} · " + " · ".join(failures)
             out = RouteResult(
                 question=question,
                 answer=answer,
                 provider=provider.name,
                 provider_label=provider.label,
                 escalated=True,
-                escalation_reason=full_reason,
+                escalation_reason=reason,
+                failover=" · ".join(failures) or None,
                 steps=local_res.steps if local_res is not None else [],
                 full_trace=local_res.full_trace if local_res is not None else "",
                 elapsed_sec=time.perf_counter() - t0,

@@ -565,7 +565,8 @@ def test_gemini_fora_do_ar_no_auto_nao_derruba_a_resposta() -> None:
     assert res_fb.answer == "Leonardo da Vinci."
     assert res_fb.escalated is True
     assert res_fb.local_answer == frase
-    assert res_fb.escalation_reason is not None and "429" in res_fb.escalation_reason
+    assert res_fb.escalation_reason == "Mnemosine se absteve (fora da base local)"
+    assert res_fb.failover is not None and "429" in res_fb.failover
 
 
 def test_fallback_qwen_tambem_vale_sem_chave_do_gemini() -> None:

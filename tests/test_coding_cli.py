@@ -534,7 +534,8 @@ def test_cli_and_router_automatic_429_failover_across_providers_and_flywheel(
     res = cli.ask("Crie o arquivo x.py", mode="auto")
     assert res.provider == "deepseek"
     assert res.escalated is True
-    assert res.escalation_reason is not None and "429" in res.escalation_reason
+    assert res.failover is not None and "429" in res.failover
+    assert res.escalation_reason == "tarefa de código/workspace"  # motivo limpo p/ o flywheel
 
     # 2) Troca manual para /grok também funciona e grava no Flywheel
     monkeypatch.setattr(
@@ -545,9 +546,14 @@ def test_cli_and_router_automatic_429_failover_across_providers_and_flywheel(
     res_grok = cli.ask("Revise o arquivo x.py", mode="grok")
     assert res_grok.provider == "grok"
 
-    # 3) Flywheel aceita tanto DeepSeek quanto Grok como professores (`TEACHER_PROVIDERS`)
+    # 3) Flywheel aceita tanto DeepSeek quanto Grok como professores (`TEACHER_PROVIDERS`),
+    # mas eles entram pendentes (rating=0) até `/aprovar`; só o Gemini é aprovado sozinho
     rows = [json.loads(line) for line in fw_path.read_text(encoding="utf-8").splitlines()]
     assert [r["provider"] for r in rows] == ["deepseek", "grok"]
+    assert [r["rating"] for r in rows] == [0, 0]
+    assert "429" in rows[0]["failover"]
+    for r in rows:
+        r["verified"] = True  # o que o /aprovar grava
     retriever = BM25Retriever.from_texts([("b.txt", "Capital do Brasil é Brasília.")])
     registry = ToolRegistry([make_calc_tool(), make_bm25_search_tool(retriever, top_k=1)])
     trajs, stats = records_to_trajectories(rows, registry=registry, accept_rating=True)
@@ -574,4 +580,5 @@ def test_cli_and_router_automatic_429_failover_across_providers_and_flywheel(
     r_web = router.route("Explique gravidade quântica.", mode="auto")
     assert r_web.provider == "grok"
     assert r_web.escalated is True
-    assert r_web.escalation_reason is not None and "429" in r_web.escalation_reason
+    assert r_web.failover is not None and "429" in r_web.failover
+    assert r_web.display_reason is not None and "429" in r_web.display_reason
