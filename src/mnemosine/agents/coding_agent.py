@@ -116,7 +116,8 @@ class GeminiCodingAgent:
         if not self.provider.is_configured:
             raise RuntimeError(
                 "GEMINI_API_KEY não configurada. Defina `GEMINI_API_KEY=...` em "
-                "`deploy/macmini/mnemosine.env` ou no ambiente."
+                "`~/.config/mnemosine/mnemosine.env`, em `deploy/macmini/mnemosine.env` "
+                "ou no ambiente (`mnemosine --mostrar-config` mostra o que foi lido)."
             )
         gen_cfg: dict[str, Any] = {
             "temperature": self.provider.temperature,
