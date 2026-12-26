@@ -8,14 +8,25 @@ from mnemosine.agents.coding_agent import (
     is_workspace_task,
 )
 from mnemosine.agents.dataset import (
+    AGENT_PROTOCOL_ESCALAR,
+    AGENT_PROTOCOL_V0,
+    AGENT_PROTOCOLS,
     ToolTrajectory,
+    agent_protocol_from_payload,
     build_tool_prompt,
     encode_masked_segments,
     generate_abstention_tool_trajectories,
+    generate_escalation_tool_trajectories,
     generate_math_tool_trajectories,
     generate_search_tool_trajectories,
 )
-from mnemosine.agents.loop import AgentResult, AgentStep, ToolAgent, extract_final_answer
+from mnemosine.agents.loop import (
+    AgentResult,
+    AgentStep,
+    ToolAgent,
+    extract_escalation,
+    extract_final_answer,
+)
 from mnemosine.agents.router import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_QWEN_MODEL,
@@ -58,6 +69,12 @@ __all__ = [
     "generate_math_tool_trajectories",
     "generate_search_tool_trajectories",
     "generate_abstention_tool_trajectories",
+    "generate_escalation_tool_trajectories",
+    "agent_protocol_from_payload",
+    "extract_escalation",
+    "AGENT_PROTOCOL_V0",
+    "AGENT_PROTOCOL_ESCALAR",
+    "AGENT_PROTOCOLS",
     "AgentStep",
     "AgentResult",
     "ToolAgent",

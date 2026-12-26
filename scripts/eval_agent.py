@@ -29,6 +29,7 @@ from mnemosine.agents import (
     MnemosineLocalProvider,
     ToolAgent,
     ToolRegistry,
+    agent_protocol_from_payload,
     make_bm25_search_tool,
     make_calc_tool,
 )
@@ -78,14 +79,16 @@ def avaliar_modelo(
 ) -> SuiteReport:
     device = get_device(device_name)
     tokenizer = BPETokenizer.load(tokenizer_path)
-    model, _payload = load_checkpoint(checkpoint, device=device)
+    model, payload = load_checkpoint(checkpoint, device=device)
     model, _ = optimize_for_cpu_inference(model, backend=cpu_backend)
     agent = ToolAgent(
         model=model,
         tokenizer=tokenizer,
         registry=ToolRegistry([make_calc_tool()]),
         device=device,
+        protocol=agent_protocol_from_payload(payload),
     )
+    print(f"  protocolo do agente: {agent.protocol}", flush=True)
 
     def rotear(caso: AgentCase) -> RouteOutcome:
         base = list(docs) + list(caso.notas)

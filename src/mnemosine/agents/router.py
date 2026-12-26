@@ -298,6 +298,12 @@ def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None
 
 def mnemosine_abstained(result: AgentResult) -> str | None:
     """Detecta se o Mnemosine 332M se absteve ou não encontrou evidência na base local."""
+    # Protocolo escalar-v1: o próprio modelo pede ajuda; é o sinal mais confiável. As
+    # heurísticas abaixo continuam valendo para checkpoints treinados sem o protocolo.
+    escalation = getattr(result, "escalation", None)
+    if escalation:
+        return f"Mnemosine pediu ajuda ({escalation})"
+
     answer = (result.final_answer or "").strip()
     if not answer:
         return "resposta vazia do modelo local"

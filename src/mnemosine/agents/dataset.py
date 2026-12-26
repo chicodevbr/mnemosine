@@ -17,17 +17,67 @@ from mnemosine.agents.tools import ToolRegistry, safe_calc, sanitize_user_questi
 from mnemosine.posttrain.sft import IGNORE_INDEX, format_chat_prompt
 from mnemosine.tokenizer.base import Tokenizer
 
+# Protocolos do agente. O prompt faz parte do que o modelo aprendeu no treino, então um
+# checkpoint treinado com um protocolo deve rodar com o mesmo prompt. O protocolo fica
+# gravado no checkpoint (`extra.agent_protocol`); checkpoints antigos não têm o campo e
+# usam o protocolo original.
+AGENT_PROTOCOL_V0 = "resposta-v0"
+AGENT_PROTOCOL_ESCALAR = "escalar-v1"
+AGENT_PROTOCOLS = (AGENT_PROTOCOL_V0, AGENT_PROTOCOL_ESCALAR)
 
-def build_tool_prompt(question: str, registry: ToolRegistry) -> str:
-    """Monta instrução de sistema compacta listando as ferramentas disponíveis."""
+# Motivos que o agente aprende a escrever em <escalar>...</escalar>
+ESCALATION_OUT_OF_BASE = "fora da base"
+ESCALATION_COMPLEX_TASK = "tarefa complexa"
+ESCALATION_REASONS = (ESCALATION_OUT_OF_BASE, ESCALATION_COMPLEX_TASK)
+
+
+def _check_protocol(protocol: str) -> None:
+    if protocol not in AGENT_PROTOCOLS:
+        raise ValueError(f"Protocolo do agente desconhecido: {protocol!r} ({AGENT_PROTOCOLS}).")
+
+
+def agent_protocol_from_payload(payload: dict[str, object]) -> str:
+    """Protocolo gravado no checkpoint; ausente = protocolo original (`resposta-v0`)."""
+    extra = payload.get("extra")
+    protocol = AGENT_PROTOCOL_V0
+    if isinstance(extra, dict) and extra.get("agent_protocol"):
+        protocol = str(extra["agent_protocol"])
+    _check_protocol(protocol)
+    return protocol
+
+
+def build_tool_prompt(
+    question: str,
+    registry: ToolRegistry,
+    protocol: str = AGENT_PROTOCOL_V0,
+) -> str:
+    """Monta instrução de sistema compacta listando as ferramentas disponíveis.
+
+    `resposta-v0` é o prompt original, idêntico ao usado no treino dos checkpoints atuais.
+    `escalar-v1` acrescenta a saída `<escalar>motivo</escalar>` para pedir ajuda a um
+    modelo maior em vez de inventar uma resposta.
+    """
+    _check_protocol(protocol)
     safe_q = sanitize_user_question(question)
+    if protocol == AGENT_PROTOCOL_ESCALAR:
+        regras = (
+            "Se a pergunta pedir código ou um texto longo, escreva "
+            f"<escalar>{ESCALATION_COMPLEX_TASK}</escalar>. Se a busca não trouxer a resposta "
+            f"de um fato, escreva <escalar>{ESCALATION_OUT_OF_BASE}</escalar> em vez de "
+            "inventar. Se envolver futuro, tempo real ou dado privado, admita que não possui "
+            "essa informação em <resposta>...</resposta>."
+        )
+    else:
+        regras = (
+            "Se a busca não trouxer evidência suficiente ou envolver futuro, tempo real ou dado "
+            "privado, admita que não possui essa informação em <resposta>...</resposta>."
+        )
     return (
         "Você é um assistente em português com acesso às ferramentas:\n"
         f"{registry.describe()}\n"
         "Use <tool>nome(argumento)</tool> sempre que precisar calcular ou consultar fatos. "
         "Depois de ler <obs>...</obs>, escreva a resposta final em <resposta>...</resposta>. "
-        "Se a busca não trouxer evidência suficiente ou envolver futuro, tempo real ou dado "
-        "privado, admita que não possui essa informação em <resposta>...</resposta>.\n\n"
+        f"{regras}\n\n"
         f"Pergunta: {safe_q}"
     )
 
@@ -79,6 +129,7 @@ def generate_math_tool_trajectories(
     registry: ToolRegistry,
     difficulty: str = "mixed",
     seed: int = 42,
+    protocol: str = AGENT_PROTOCOL_V0,
 ) -> list[ToolTrajectory]:
     """Gera trajetórias verificáveis de 1 e 2 passos usando `<tool>calc(...)</tool>`."""
     rng = random.Random(seed)
@@ -119,7 +170,7 @@ def generate_math_tool_trajectories(
                 expr = f"{a} * {b}"
 
             ans = safe_calc(expr)
-            prompt = format_chat_prompt(build_tool_prompt(q, registry))
+            prompt = format_chat_prompt(build_tool_prompt(q, registry, protocol))
             segments = [
                 (prompt, False),
                 (f"<tool>calc({expr})</tool>", True),
@@ -194,7 +245,7 @@ def generate_math_tool_trajectories(
                 expr2 = f"{obs1} + {b}"
                 ans = safe_calc(expr2)
 
-            prompt = format_chat_prompt(build_tool_prompt(q, registry))
+            prompt = format_chat_prompt(build_tool_prompt(q, registry, protocol))
             segments = [
                 (prompt, False),
                 (f"<tool>calc({expr1})</tool>", True),
@@ -214,12 +265,13 @@ def generate_math_tool_trajectories(
 def generate_search_tool_trajectories(
     qa_facts: list[tuple[str, str, str]],
     registry: ToolRegistry,
+    protocol: str = AGENT_PROTOCOL_V0,
 ) -> list[ToolTrajectory]:
     """Gera trajetórias `busca(...) -> <obs> -> <resposta>` de `(pergunta, query, resposta)`."""
     trajectories: list[ToolTrajectory] = []
     for question, query, answer in qa_facts:
         obs = registry.execute("busca", query)
-        prompt = format_chat_prompt(build_tool_prompt(question, registry))
+        prompt = format_chat_prompt(build_tool_prompt(question, registry, protocol))
         segments = [
             (prompt, False),
             (f"<tool>busca({query})</tool>", True),
@@ -240,12 +292,13 @@ def generate_search_tool_trajectories(
 def generate_abstention_tool_trajectories(
     qa_abstentions: list[tuple[str, str, str]],
     registry: ToolRegistry,
+    protocol: str = AGENT_PROTOCOL_V0,
 ) -> list[ToolTrajectory]:
     """Gera trajetórias de abstenção ancorada: `busca(...)` sem evidência -> 'não sei'."""
     trajectories: list[ToolTrajectory] = []
     for question, query, abstention_answer in qa_abstentions:
         obs = registry.execute("busca", query)
-        prompt = format_chat_prompt(build_tool_prompt(question, registry))
+        prompt = format_chat_prompt(build_tool_prompt(question, registry, protocol))
         segments = [
             (prompt, False),
             (f"<tool>busca({query})</tool>", True),
@@ -258,6 +311,60 @@ def generate_abstention_tool_trajectories(
                 expected_answer=abstention_answer,
                 segments=segments,
                 kind="abstention",
+            )
+        )
+    return trajectories
+
+
+def generate_escalation_tool_trajectories(
+    search_then_escalate: list[tuple[str, str]],
+    direct_escalate: list[str],
+    registry: ToolRegistry,
+    protocol: str = AGENT_PROTOCOL_ESCALAR,
+) -> list[ToolTrajectory]:
+    """Ensina a pedir ajuda em vez de inventar (protocolo `escalar-v1`).
+
+    - `search_then_escalate` `(pergunta, consulta)`: o agente busca, lê a observação (que
+      pode trazer um documento parecido mas que não responde, como Brasília numa pergunta
+      sobre a capital do Peru) e escreve `<escalar>fora da base</escalar>`;
+    - `direct_escalate`: pedidos de código ou texto longo vão direto para
+      `<escalar>tarefa complexa</escalar>`, sem gastar ferramenta.
+
+    A observação vem do registry real, então o modelo aprende com o mesmo tipo de
+    documento "quase certo" que o BM25 devolve em produção.
+    """
+    if protocol != AGENT_PROTOCOL_ESCALAR:
+        raise ValueError("Trajetórias de escalada só existem no protocolo escalar-v1.")
+    trajectories: list[ToolTrajectory] = []
+    for question, query in search_then_escalate:
+        obs = registry.execute("busca", query)
+        prompt = format_chat_prompt(build_tool_prompt(question, registry, protocol))
+        segments = [
+            (prompt, False),
+            (f"<tool>busca({query})</tool>", True),
+            (f"\n<obs>{obs}</obs>\n", False),
+            (f"<escalar>{ESCALATION_OUT_OF_BASE}</escalar>", True),
+        ]
+        trajectories.append(
+            ToolTrajectory(
+                question=question,
+                expected_answer=f"<escalar>{ESCALATION_OUT_OF_BASE}</escalar>",
+                segments=segments,
+                kind="escalation",
+            )
+        )
+    for question in direct_escalate:
+        prompt = format_chat_prompt(build_tool_prompt(question, registry, protocol))
+        segments = [
+            (prompt, False),
+            (f"<escalar>{ESCALATION_COMPLEX_TASK}</escalar>", True),
+        ]
+        trajectories.append(
+            ToolTrajectory(
+                question=question,
+                expected_answer=f"<escalar>{ESCALATION_COMPLEX_TASK}</escalar>",
+                segments=segments,
+                kind="escalation",
             )
         )
     return trajectories

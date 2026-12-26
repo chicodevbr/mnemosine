@@ -25,6 +25,7 @@ from mnemosine.agents import (
     RouteResult,
     ToolAgent,
     ToolRegistry,
+    agent_protocol_from_payload,
     make_bm25_search_tool,
     make_calc_tool,
 )
@@ -406,7 +407,14 @@ def build_agent_runtime(
     registry = ToolRegistry(
         [make_calc_tool(), make_bm25_search_tool(retriever, top_k=1, min_score=0.5)]
     )
-    agent = ToolAgent(model=model, tokenizer=tokenizer, registry=registry, device=device)
+    agent = ToolAgent(
+        model=model,
+        tokenizer=tokenizer,
+        registry=registry,
+        device=device,
+        # Mesmo protocolo do treino, lido do checkpoint (checkpoints antigos: resposta-v0)
+        protocol=agent_protocol_from_payload(payload),
+    )
     quant = payload.get("quantization") or "fp32"
     ram_mb = model_memory_bytes(model) / (1024**2)
     info = f"{ckpt_path.name} · {quant} ({active_backend}) · {ram_mb:.0f} MB · {device}"
