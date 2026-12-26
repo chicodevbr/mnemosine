@@ -17,6 +17,11 @@ dependencies = [
     "torch>=2.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 
+[project.scripts]
+# CLI híbrido: `uv run mnemosine` no repo, ou `mnemosine` de qualquer pasta depois de
+# `uv tool install --editable ~/repos/mnemosine`.
+mnemosine = "mnemosine.cli:main"
+
 [project.optional-dependencies]
 # Bibliotecas usadas só pelos scripts de dados, destilação, RAG open-weight e GRPO open-weight.
 # Instale com: uv sync --extra hf   (ou, no Colab: pip install -e ".[hf]")

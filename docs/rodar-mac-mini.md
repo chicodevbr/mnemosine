@@ -187,22 +187,27 @@ Em **Preferências do Sistema → Economizador de Energia**:
 
 ## Passo 6 — Mnemosine CLI híbrido no terminal (estilo mini `agy` / Claude Code)
 
-Para usar o Mnemosine direto no terminal do Mac mini (lendo arquivos, buscando código, editando com prévia de *diff* colorido e rodando `pytest`/`git` com confirmação `[s/N]`):
+Para usar o Mnemosine direto no terminal do Mac mini (lendo arquivos, buscando código, editando com prévia de *diff* colorido e rodando `pytest`/`git` com confirmação `[s/N]`), instale o comando `mnemosine` uma vez:
 
 ```bash
-uv run --no-sync python scripts/mnemosine_cli.py
+uv tool install --editable ~/repos/mnemosine
 ```
 
-- **Abre instantaneamente** (carrega o `deploy/macmini/mnemosine.env` sozinho e só carrega o Mnemosine 332M na RAM quando você faz uma pergunta local).
+Depois, de **qualquer pasta**:
+
+```bash
+cd ~/meu-outro-projeto
+mnemosine                       # o workspace é a pasta atual
+mnemosine -p "Liste os arquivos em scripts/ e resuma o que cada um faz"
+mnemosine --mostrar-config      # de onde vieram configuração, modelo e notas
+```
+
+- **Editável:** o comando roda o código do repositório. Um `git pull` já atualiza o CLI; só reinstale (`uv tool install --editable --reinstall ~/repos/mnemosine`) se mudarem as dependências.
+- **Configuração:** em modo editável, o `deploy/macmini/mnemosine.env` do repositório e o modelo em `runs/332m/` continuam valendo, de qualquer pasta. Para uma configuração só do terminal, crie `~/.config/mnemosine/mnemosine.env`; ela vence a do repositório (e o shell vence as duas). Também dá para apontar outro arquivo com `--config` ou `MNEMOSINE_ENV_FILE`.
+- **Modelo em outro lugar:** `MNEMOSINE_CKPT`, `MNEMOSINE_TOKENIZER` e `MNEMOSINE_NOTES_DIR`, ou `MNEMOSINE_HOME` apontando para uma pasta com `tool_agent_int8.pt`, `tokenizer.json` e `notas/`.
+- **Sem instalar:** dentro do repositório, `uv run mnemosine` (ou o antigo `uv run --no-sync python scripts/mnemosine_cli.py`) continua funcionando.
+- **Abre instantaneamente** (só carrega o Mnemosine 332M na RAM quando você faz uma pergunta local).
 - **No modo `auto`:** contas rápidas e consultas às suas notas rodam no **Mnemosine 332M** local; tarefas de arquivos, código, testes ou `git` usam o **Google Gemini** com Function Calling nativo.
-- **Para apontar para outro projeto no Mac mini:**
-  ```bash
-  uv run --no-sync python scripts/mnemosine_cli.py --workspace ~/meu-outro-projeto
-  ```
-- **Modo comando único (one-shot):**
-  ```bash
-  uv run --no-sync python scripts/mnemosine_cli.py -p "Liste os arquivos em scripts/ e resuma o que cada um faz"
-  ```
 - **Comandos dentro do CLI:** `/auto`, `/mnemosine`, `/qwen`, `/gemini`, `/status`, `/clear`, `/yes`, `/ask`, `/help`, `sair`.
 - **Segurança:** toda edição (`edit_file`/`write_file`) mostra *diff* antes de gravar, e comandos perigosos (`rm -rf`, `sudo`, `git push --force`) sempre pedem `[s/N]`.
 
