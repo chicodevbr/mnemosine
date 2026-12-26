@@ -31,10 +31,15 @@ _IGNORED_DIRS: frozenset[str] = frozenset(
     }
 )
 
+# Só serve para destacar o aviso na confirmação: todo comando de terminal pede
+# confirmação, porque uma lista de padrões nunca cobre todos os casos.
 _DANGEROUS_CMD_PATTERNS = (
-    re.compile(r"\brm\s+-[a-z]*r[a-z]*f", flags=re.IGNORECASE),
+    re.compile(r"\brm\s+-[a-z]*[rf]", flags=re.IGNORECASE),
+    re.compile(r"\|\s*(sudo\s+)?(ba|z)?sh\b", flags=re.IGNORECASE),
+    re.compile(r"\bgit\s+push\b", flags=re.IGNORECASE),
+    re.compile(r"\.ssh\b|\bid_(rsa|ed25519)\b", flags=re.IGNORECASE),
+    re.compile(r"\bfind\b.*\s-delete\b", flags=re.IGNORECASE),
     re.compile(r"\bsudo\b", flags=re.IGNORECASE),
-    re.compile(r"\bgit\s+push\s+.*--force\b", flags=re.IGNORECASE),
     re.compile(r"\bgit\s+reset\s+--hard\b", flags=re.IGNORECASE),
     re.compile(r"\bmkfs\b|\bdd\s+if=", flags=re.IGNORECASE),
 )

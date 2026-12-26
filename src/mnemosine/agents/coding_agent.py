@@ -41,6 +41,11 @@ from mnemosine.agents.workspace_tools import (
     WorkspaceToolbox,
 )
 
+BLOCKED_WITHOUT_CONFIRM = (
+    "Ação bloqueada: editar arquivos ou rodar comandos exige confirmação do usuário, "
+    "e nenhuma função de confirmação foi configurada."
+)
+
 _CODING_SYSTEM_PROMPT = (
     "Você é o Mnemosine CLI, um assistente de engenharia de software rodando no terminal do "
     "usuário dentro do workspace '{workspace}'. Responda sempre em português do Brasil, de "
@@ -214,7 +219,11 @@ class GeminiCodingAgent:
                     args: dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
 
                     approved = True
-                    if name in MUTATING_TOOLS and confirm_fn is not None:
+                    if name in MUTATING_TOOLS and confirm_fn is None:
+                        # Falha fechada: sem quem confirme, nada é editado nem executado.
+                        output = BLOCKED_WITHOUT_CONFIRM
+                        approved = False
+                    elif name in MUTATING_TOOLS:
                         try:
                             preview = self.toolbox.preview_action(name, args)
                         except PermissionError as exc:
@@ -349,7 +358,11 @@ class OpenAICompatCodingAgent:
                     args: dict[str, Any] = dict(parsed) if isinstance(parsed, dict) else {}
 
                     approved = True
-                    if name in MUTATING_TOOLS and confirm_fn is not None:
+                    if name in MUTATING_TOOLS and confirm_fn is None:
+                        # Falha fechada: sem quem confirme, nada é editado nem executado.
+                        output = BLOCKED_WITHOUT_CONFIRM
+                        approved = False
+                    elif name in MUTATING_TOOLS:
                         try:
                             preview = self.toolbox.preview_action(name, args)
                         except PermissionError as exc:
