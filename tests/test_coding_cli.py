@@ -396,3 +396,182 @@ def test_cli_logs_workspace_escalations_into_flywheel_as_complex_task(
     assert len(trajs) == 1
     full_text = "".join(seg for seg, _ in trajs[0].segments)
     assert "<escalar>tarefa complexa</escalar>" in full_text
+
+
+def test_openai_compat_coding_agent_tool_calling_for_deepseek_grok_groq(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mnemosine.agents import OpenAICompatCodingAgent, OpenAICompatProvider
+
+    target = tmp_path / "estilo.css"
+    target.write_text("body { color: #111; }\n", encoding="utf-8")
+    box = WorkspaceToolbox(tmp_path)
+
+    sent_reqs: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+    responses = iter(
+        [
+            {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "edit_file",
+                                        "arguments": json.dumps(
+                                            {
+                                                "path": "estilo.css",
+                                                "target": "color: #111;",
+                                                "replacement": "color: #eee;",
+                                            }
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "Contraste atualizado em estilo.css.",
+                        },
+                    }
+                ]
+            },
+        ]
+    )
+
+    class _FakeResp:
+        def __init__(self, body: dict[str, Any]) -> None:
+            self._buf = io.BytesIO(json.dumps(body).encode("utf-8"))
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    import urllib.request
+
+    def _fake_urlopen(req: Any, timeout: float = 0.0) -> _FakeResp:
+        headers = {k.lower(): v for k, v in req.header_items()}
+        sent_reqs.append((req.full_url, headers, json.loads(req.data.decode("utf-8"))))
+        return _FakeResp(next(responses))
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    deepseek = OpenAICompatProvider("deepseek", api_key="DS_SECRET", retry_wait_sec=0.0)
+    agent = OpenAICompatCodingAgent(provider=deepseek, toolbox=box)
+    answer, events = agent.run_turn("Melhore contraste em estilo.css", confirm_fn=lambda _p: True)
+
+    assert answer == "Contraste atualizado em estilo.css."
+    assert [e.tool_name for e in events] == ["edit_file"]
+    assert "color: #eee;" in target.read_text(encoding="utf-8")
+    assert sent_reqs[0][0] == "https://api.deepseek.com/v1/chat/completions"
+    assert sent_reqs[0][1]["authorization"] == "Bearer DS_SECRET"
+    assert any(m.get("role") == "tool" for m in sent_reqs[1][2]["messages"])
+
+
+def test_cli_and_router_automatic_429_failover_across_providers_and_flywheel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mnemosine.agents import (
+        CodingToolEvent,
+        HybridRouter,
+        OpenAICompatProvider,
+        ToolRegistry,
+        make_bm25_search_tool,
+        make_calc_tool,
+    )
+    from mnemosine.agents.flywheel import records_to_trajectories
+    from mnemosine.rag import BM25Retriever
+
+    box = WorkspaceToolbox(tmp_path)
+    fw_path = tmp_path / "escalations.jsonl"
+    fw = FlywheelLogger(fw_path)
+
+    gem = GeminiAPIProvider(api_key="G_KEY", model_name="gemini-3.5-flash-lite")
+    deepseek = OpenAICompatProvider("deepseek", api_key="DS_KEY", model_name="deepseek-chat")
+    grok = OpenAICompatProvider("grok", api_key="XAI_KEY", model_name="grok-3-mini")
+
+    cli = HybridCodingCLI(
+        toolbox=box,
+        gemini_provider=gem,
+        extra_providers={"deepseek": deepseek, "grok": grok},
+        provider_chain=("gemini", "deepseek", "grok"),
+        flywheel_logger=fw,
+    )
+
+    def _boom(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("Erro HTTP 429 na API Gemini: quota")
+
+    monkeypatch.setattr(cli.coding_agents["gemini"], "run_turn", _boom)
+    monkeypatch.setattr(
+        cli.coding_agents["deepseek"],
+        "run_turn",
+        lambda q, **_kw: (
+            "Criei o arquivo via DeepSeek.",
+            [CodingToolEvent("write_file", {"path": "x.py"}, "OK", True)],
+        ),
+    )
+
+    # 1) Gemini bate 429 -> failover automático para DeepSeek + grava no Flywheel
+    res = cli.ask("Crie o arquivo x.py", mode="auto")
+    assert res.provider == "deepseek"
+    assert res.escalated is True
+    assert res.escalation_reason is not None and "429" in res.escalation_reason
+
+    # 2) Troca manual para /grok também funciona e grava no Flywheel
+    monkeypatch.setattr(
+        cli.coding_agents["grok"],
+        "run_turn",
+        lambda q, **_kw: ("Revisei com xAI Grok.", []),
+    )
+    res_grok = cli.ask("Revise o arquivo x.py", mode="grok")
+    assert res_grok.provider == "grok"
+
+    # 3) Flywheel aceita tanto DeepSeek quanto Grok como professores (`TEACHER_PROVIDERS`)
+    rows = [json.loads(line) for line in fw_path.read_text(encoding="utf-8").splitlines()]
+    assert [r["provider"] for r in rows] == ["deepseek", "grok"]
+    retriever = BM25Retriever.from_texts([("b.txt", "Capital do Brasil é Brasília.")])
+    registry = ToolRegistry([make_calc_tool(), make_bm25_search_tool(retriever, top_k=1)])
+    trajs, stats = records_to_trajectories(rows, registry=registry, accept_rating=True)
+    assert stats.escalada == 2
+    assert len(trajs) == 2
+
+    # 4) Failover automático também funciona no HybridRouter (interface web)
+    class _StubLocal:
+        name = "mnemosine"
+        label = "Mnemosine 332M (local)"
+
+        def ask(self, q: str) -> AgentResult:
+            return AgentResult(q, "Não sei.", [], "")
+
+    monkeypatch.setattr(gem, "ask", _boom)
+    monkeypatch.setattr(grok, "ask", lambda q, **_kw: "Resposta pelo Grok.")
+    router = HybridRouter(
+        mnemosine=_StubLocal(),  # type: ignore[arg-type]
+        gemini=gem,
+        extra_providers={"grok": grok},
+        provider_chain=("gemini", "grok"),
+        flywheel_logger=fw,
+    )
+    r_web = router.route("Explique gravidade quântica.", mode="auto")
+    assert r_web.provider == "grok"
+    assert r_web.escalated is True
+    assert r_web.escalation_reason is not None and "429" in r_web.escalation_reason

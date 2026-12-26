@@ -207,8 +207,8 @@ mnemosine --mostrar-config      # de onde vieram configuração, modelo e notas
 - **Modelo em outro lugar:** `MNEMOSINE_CKPT`, `MNEMOSINE_TOKENIZER` e `MNEMOSINE_NOTES_DIR`, ou `MNEMOSINE_HOME` apontando para uma pasta com `tool_agent_int8.pt`, `tokenizer.json` e `notas/`.
 - **Sem instalar:** dentro do repositório, `uv run mnemosine` (ou o antigo `uv run --no-sync python scripts/mnemosine_cli.py`) continua funcionando.
 - **Abre instantaneamente** (só carrega o Mnemosine 332M na RAM quando você faz uma pergunta local).
-- **No modo `auto`:** contas rápidas e consultas às suas notas rodam no **Mnemosine 332M** local; tarefas de arquivos, código, testes ou `git` usam o **Google Gemini** com Function Calling nativo.
-- **Comandos dentro do CLI:** `/auto`, `/mnemosine`, `/qwen`, `/gemini`, `/status`, `/clear`, `/yes`, `/ask`, `/help`, `sair`.
+- **No modo `auto`:** contas rápidas e consultas às suas notas rodam no **Mnemosine 332M** local; tarefas de arquivos, código, testes ou `git` usam a cadeia de APIs externas com **failover automático em 429** (`gemini → groq → deepseek → grok → openai`, configurável por `MNEMOSINE_PROVIDER_CHAIN`), e **todas** deixam aprendizados no Flywheel (`runs/332m/flywheel/escalations.jsonl`).
+- **Comandos dentro do CLI:** `/auto`, `/mnemosine`, `/qwen`, `/gemini`, `/groq`, `/deepseek`, `/grok`, `/openai`, `/aprovar`, `/status`, `/clear`, `/yes`, `/ask`, `/help`, `sair`.
 - **Segurança:** toda edição (`edit_file`/`write_file`) mostra *diff* antes de gravar, e comandos perigosos (`rm -rf`, `sudo`, `git push --force`) sempre pedem `[s/N]`.
 
 ---

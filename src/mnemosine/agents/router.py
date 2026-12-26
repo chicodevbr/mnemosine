@@ -104,7 +104,58 @@ _MATH_WEAK_RE = re.compile(
 )
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
-VALID_MODES = ("auto", "mnemosine", "qwen", "gemini")
+EXTERNAL_PROVIDER_NAMES = ("gemini", "groq", "deepseek", "grok", "openai")
+VALID_MODES = ("auto", "mnemosine", "qwen", *EXTERNAL_PROVIDER_NAMES)
+
+# Presets OpenAI-compatible: todos falam `/chat/completions` com Function Calling via urllib puro
+OPENAI_COMPAT_PRESETS: dict[str, dict[str, Any]] = {
+    "groq": {
+        "display": "Groq",
+        "key_envs": ("GROQ_API_KEY",),
+        "model_env": "GROQ_MODEL",
+        "url_env": "GROQ_BASE_URL",
+        "default_model": "llama-3.3-70b-versatile",
+        "default_url": "https://api.groq.com/openai/v1",
+    },
+    "grok": {
+        "display": "xAI Grok",
+        "key_envs": ("XAI_API_KEY", "GROK_API_KEY"),
+        "model_env": "GROK_MODEL",
+        "url_env": "GROK_BASE_URL",
+        "default_model": "grok-3-mini",
+        "default_url": "https://api.x.ai/v1",
+    },
+    "deepseek": {
+        "display": "DeepSeek",
+        "key_envs": ("DEEPSEEK_API_KEY",),
+        "model_env": "DEEPSEEK_MODEL",
+        "url_env": "DEEPSEEK_BASE_URL",
+        "default_model": "deepseek-chat",
+        "default_url": "https://api.deepseek.com/v1",
+    },
+    "openai": {
+        "display": "OpenAI-Compat",
+        "key_envs": ("OPENAI_API_KEY", "OPENROUTER_API_KEY"),
+        "model_env": "OPENAI_MODEL",
+        "url_env": "OPENAI_BASE_URL",
+        "default_model": "gpt-4o-mini",
+        "default_url": "https://api.openai.com/v1",
+    },
+}
+
+
+def parse_provider_chain(value: str | None = None) -> tuple[str, ...]:
+    """Lê a ordem de failover de provedores externos (`MNEMOSINE_PROVIDER_CHAIN`)."""
+    raw = value if value is not None else os.environ.get("MNEMOSINE_PROVIDER_CHAIN", "")
+    items = [part.strip().lower() for part in raw.split(",") if part.strip()]
+    ordered: list[str] = []
+    for item in items:
+        if item in EXTERNAL_PROVIDER_NAMES and item not in ordered:
+            ordered.append(item)
+    for fallback in EXTERNAL_PROVIDER_NAMES:
+        if fallback not in ordered:
+            ordered.append(fallback)
+    return tuple(ordered)
 
 
 @dataclass(frozen=True)
@@ -631,8 +682,139 @@ class GeminiAPIProvider:
         raise RuntimeError(f"API Gemini retornou texto vazio (finishReason={finish or '?'}).")
 
 
+class OpenAICompatProvider:
+    """Provedor REST OpenAI-compatible em `urllib` puro (Groq, xAI Grok, DeepSeek, OpenAI...)."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        display_name: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model_name: str | None = None,
+        timeout: float = 45.0,
+        temperature: float = 0.2,
+        max_output_tokens: int = 2048,
+        max_retries: int = 1,
+        retry_wait_sec: float = 2.0,
+    ) -> None:
+        preset = OPENAI_COMPAT_PRESETS.get(name, {})
+        self.name = name
+        self.display_name = display_name or str(preset.get("display") or name)
+        if api_key is not None:
+            self.api_key = api_key.strip()
+        else:
+            env_key = ""
+            for env_name in preset.get("key_envs", ()):
+                val = os.environ.get(env_name, "").strip()
+                if val:
+                    env_key = val
+                    break
+            self.api_key = env_key
+        url_env = str(preset.get("url_env") or "")
+        model_env = str(preset.get("model_env") or "")
+        self.base_url = (
+            (base_url or (os.environ.get(url_env, "").strip() if url_env else ""))
+            or str(preset.get("default_url") or "https://api.openai.com/v1")
+        ).rstrip("/")
+        self.model_name = (
+            (model_name or (os.environ.get(model_env, "").strip() if model_env else ""))
+            or str(preset.get("default_model") or "gpt-4o-mini")
+        )
+        self.timeout = timeout
+        self.temperature = temperature
+        self.max_output_tokens = max_output_tokens
+        self.max_retries = max_retries
+        self.retry_wait_sec = retry_wait_sec
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_key)
+
+    @property
+    def label(self) -> str:
+        return f"{self.model_name} ({self.display_name})"
+
+    def post_chat_completions(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Envia POST para `/chat/completions` com retry em 429/500/503 e retorna JSON."""
+        if not self.is_configured:
+            preset = OPENAI_COMPAT_PRESETS.get(self.name, {})
+            envs = "/".join(preset.get("key_envs", (f"{self.name.upper()}_API_KEY",)))
+            raise RuntimeError(
+                f"{envs} não configurada. Defina a chave em `deploy/macmini/mnemosine.env` "
+                f"ou no ambiente para usar {self.display_name}."
+            )
+        url = f"{self.base_url}/chat/completions"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "User-Agent": "mnemosine-cli/0.1",
+            },
+        )
+        attempt = 0
+        while True:
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    raw = str(resp.read().decode("utf-8"))
+                    return dict(json.loads(raw))
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="ignore")[:300]
+                if exc.code in {429, 500, 503} and attempt < self.max_retries:
+                    attempt += 1
+                    time.sleep(self.retry_wait_sec * attempt)
+                    continue
+                raise RuntimeError(
+                    f"Erro HTTP {exc.code} na API {self.display_name}: {detail}"
+                ) from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                reason = getattr(exc, "reason", exc)
+                raise RuntimeError(
+                    f"Falha de rede ao acessar a API {self.display_name}: {reason}"
+                ) from exc
+
+    def ask(
+        self,
+        question: str,
+        context_snippets: list[tuple[str, str]] | None = None,
+    ) -> str:
+        user_msg = _build_grounded_user_prompt(question, context_snippets)
+        payload = {
+            "model": self.model_name,
+            "messages": [
+                {"role": "system", "content": _SYSTEM_PROMPT_PT},
+                {"role": "user", "content": user_msg},
+            ],
+            "temperature": self.temperature,
+            "max_tokens": self.max_output_tokens,
+        }
+        body = self.post_chat_completions(payload)
+        choices = body.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"API {self.display_name} não retornou resposta.")
+        msg = choices[0].get("message") or {}
+        answer = str(msg.get("content") or "").strip()
+        if not answer:
+            finish = choices[0].get("finish_reason") or "?"
+            raise RuntimeError(
+                f"API {self.display_name} retornou texto vazio (finish_reason={finish})."
+            )
+        if choices[0].get("finish_reason") == "length":
+            answer += "\n\n(resposta cortada pelo limite de tokens)"
+        return answer
+
+
+def build_openai_compat_providers() -> dict[str, OpenAICompatProvider]:
+    """Cria os provedores OpenAI-compatible (Groq, xAI Grok, DeepSeek, OpenAI) do ambiente."""
+    return {name: OpenAICompatProvider(name) for name in OPENAI_COMPAT_PRESETS}
+
+
 class HybridRouter:
-    """Orquestra Mnemosine 332M -> Google Gemini (auto) e Qwen local sob demanda."""
+    """Orquestra Mnemosine 332M -> provedores externos (failover) e Qwen local sob demanda."""
 
     def __init__(
         self,
@@ -642,15 +824,28 @@ class HybridRouter:
         retriever_fn: Callable[[str], list[tuple[str, str]]] | None = None,
         flywheel_logger: FlywheelLogger | None = None,
         qwen_fallback: bool = False,
+        extra_providers: dict[str, Any] | None = None,
+        provider_chain: tuple[str, ...] | None = None,
     ) -> None:
         self.mnemosine = mnemosine
         self.qwen = qwen
         self.gemini = gemini
+        self.extra_providers: dict[str, Any] = dict(extra_providers or {})
+        self.provider_chain = (
+            tuple(provider_chain) if provider_chain is not None else parse_provider_chain()
+        )
         self.retriever_fn = retriever_fn
         self.flywheel_logger = flywheel_logger
-        # No modo auto, tenta o Qwen local quando o Gemini falha ou não tem chave.
+        # No modo auto, tenta o Qwen local quando todos os externos falham ou não têm chave.
         # Desligado por padrão: carregar o Qwen custa RAM e dezenas de segundos na 1ª vez.
         self.qwen_fallback = qwen_fallback
+
+    def _external_provider_map(self) -> dict[str, Any]:
+        mapping: dict[str, Any] = {}
+        if self.gemini is not None:
+            mapping["gemini"] = self.gemini
+        mapping.update(self.extra_providers)
+        return mapping
 
     def _retrieve_context(
         self, question: str, include_local_notes: bool
@@ -668,9 +863,14 @@ class HybridRouter:
         if self.qwen is not None:
             state = "carregado" if self.qwen.is_loaded else "sob demanda"
             badges.append(f"{self.qwen.model_id.split('/')[-1]} ({state})")
-        if self.gemini is not None and self.gemini.is_configured:
-            badges.append(f"{self.gemini.model_name} ✓")
-        else:
+        ext_map = self._external_provider_map()
+        any_ext = False
+        for name in self.provider_chain:
+            prov = ext_map.get(name)
+            if prov is not None and prov.is_configured:
+                badges.append(f"{prov.model_name} ✓")
+                any_ext = True
+        if not any_ext:
             badges.append("Gemini (sem chave)")
         return badges
 
@@ -683,12 +883,12 @@ class HybridRouter:
     ) -> None:
         if not log_flywheel or self.flywheel_logger is None:
             return
-        if result.provider not in {"gemini", "qwen"}:
+        if result.provider not in (*EXTERNAL_PROVIDER_NAMES, "qwen"):
             return
         uses_private_note = uses_private_docs(result, private_docs)
-        # Gemini entra aprovado (professor forte); Qwen local fica pendente (rating=0) até
-        # aprovação manual pelo botão 👍, evitando poluir o SFT com erros de modelos 0.5B/1.5B.
-        auto_rating = 1 if result.provider == "gemini" else 0
+        # Professores externos (Gemini, Groq, Grok, DeepSeek, OpenAI) entram aprovados
+        # (rating=1); Qwen local fica pendente (rating=0) até aprovação manual pelo botão 👍.
+        auto_rating = 0 if result.provider == "qwen" else 1
         self.flywheel_logger.log_route(result, private=uses_private_note, rating=auto_rating)
 
     def route(
@@ -699,7 +899,7 @@ class HybridRouter:
         log_flywheel: bool = True,
         private_docs: set[str] | None = None,
     ) -> RouteResult:
-        """Processa `question` no modo escolhido (`auto`, `mnemosine`, `qwen` ou `gemini`)."""
+        """Processa `question` no modo escolhido (`auto`, `mnemosine`, `qwen` ou provedor API)."""
         if mode not in VALID_MODES:
             raise ValueError(f"Modo inválido: {mode!r}. Use um de {VALID_MODES}.")
 
@@ -737,19 +937,27 @@ class HybridRouter:
             self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
             return out
 
-        if mode == "gemini":
-            if self.gemini is None or not self.gemini.is_configured:
+        if mode in EXTERNAL_PROVIDER_NAMES:
+            prov = self._external_provider_map().get(mode)
+            if prov is None or not prov.is_configured:
+                if mode == "gemini":
+                    raise RuntimeError(
+                        "GEMINI_API_KEY não configurada. Defina a chave em "
+                        "`deploy/macmini/mnemosine.env` para usar o Gemini."
+                    )
+                preset = OPENAI_COMPAT_PRESETS.get(mode, {})
+                envs = "/".join(preset.get("key_envs", (f"{mode.upper()}_API_KEY",)))
                 raise RuntimeError(
-                    "GEMINI_API_KEY não configurada. Defina a chave em "
-                    "`deploy/macmini/mnemosine.env` para usar o Gemini."
+                    f"{envs} não configurada. Defina a chave em `deploy/macmini/mnemosine.env` "
+                    f"para usar {preset.get('display', mode)}."
                 )
             ctx = self._retrieve_context(question, include_local_notes)
-            answer = self.gemini.ask(question, context_snippets=ctx)
+            answer = prov.ask(question, context_snippets=ctx)
             out = RouteResult(
                 question=question,
                 answer=answer,
-                provider=self.gemini.name,
-                provider_label=self.gemini.label,
+                provider=prov.name,
+                provider_label=prov.label,
                 elapsed_sec=time.perf_counter() - t0,
                 context_docs=[src for src, _ in ctx],
             )
@@ -797,10 +1005,13 @@ class HybridRouter:
     # ------------------------------------------------------------------ auxiliares do auto
 
     def _external_chain(self) -> list[Any]:
-        """Provedores externos na ordem de tentativa do modo auto."""
+        """Provedores externos na ordem configurada (failover automático em 429/erro)."""
+        ext_map = self._external_provider_map()
         chain: list[Any] = []
-        if self.gemini is not None and self.gemini.is_configured:
-            chain.append(self.gemini)
+        for name in self.provider_chain:
+            prov = ext_map.get(name)
+            if prov is not None and prov.is_configured:
+                chain.append(prov)
         if self.qwen_fallback and self.qwen is not None:
             chain.append(self.qwen)
         return chain

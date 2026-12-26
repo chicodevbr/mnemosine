@@ -21,15 +21,19 @@ from typing import Any
 
 from mnemosine.agents.router import (
     _GEMINI_ENDPOINT,
+    EXTERNAL_PROVIDER_NAMES,
     VALID_MODES,
     FlywheelLogger,
     GeminiAPIProvider,
     MnemosineLocalProvider,
+    OpenAICompatProvider,
     QwenLocalProvider,
+    build_openai_compat_providers,
     filter_grounded_snippets,
     is_kb_grounded,
     is_math_question,
     mnemosine_abstained,
+    parse_provider_chain,
 )
 from mnemosine.agents.workspace_tools import (
     MUTATING_TOOLS,
@@ -161,81 +165,220 @@ class GeminiCodingAgent:
         on_tool_event: Callable[[CodingToolEvent], None] | None = None,
     ) -> tuple[str, list[CodingToolEvent]]:
         """Executa um turno completo (pode fazer várias rodadas de ferramentas até concluir)."""
+        history_len_before = len(self.history)
         self.history.append({"role": "user", "parts": [{"text": question}]})
         events: list[CodingToolEvent] = []
 
-        for _ in range(self.max_tool_rounds):
-            body = self._call_gemini(self.history)
-            candidates = body.get("candidates") or []
-            if not candidates:
-                block = body.get("promptFeedback", {}).get("blockReason")
-                raise RuntimeError(f"API Gemini não retornou resposta (motivo={block!r}).")
+        try:
+            for _ in range(self.max_tool_rounds):
+                body = self._call_gemini(self.history)
+                candidates = body.get("candidates") or []
+                if not candidates:
+                    block = body.get("promptFeedback", {}).get("blockReason")
+                    raise RuntimeError(f"API Gemini não retornou resposta (motivo={block!r}).")
 
-            candidate = candidates[0]
-            finish = str(candidate.get("finishReason") or "")
-            content = candidate.get("content") or {}
-            parts = content.get("parts") or []
+                candidate = candidates[0]
+                finish = str(candidate.get("finishReason") or "")
+                content = candidate.get("content") or {}
+                parts = content.get("parts") or []
 
-            # Mantém o turno original intacto no histórico (preserva `thoughtSignature` 3.x)
-            if parts:
-                self.history.append({"role": "model", "parts": parts})
+                # Mantém o turno original intacto no histórico (preserva `thoughtSignature` 3.x)
+                if parts:
+                    self.history.append({"role": "model", "parts": parts})
 
-            fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
-            if not fn_calls:
-                texts = [
-                    str(p.get("text", ""))
-                    for p in parts
-                    if "text" in p and not p.get("thought")
-                ]
-                answer = "".join(texts).strip()
-                if answer:
+                fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+                if not fn_calls:
+                    texts = [
+                        str(p.get("text", ""))
+                        for p in parts
+                        if "text" in p and not p.get("thought")
+                    ]
+                    answer = "".join(texts).strip()
+                    if answer:
+                        if finish == "MAX_TOKENS":
+                            answer += "\n\n(resposta cortada pelo limite de tokens)"
+                        return answer, events
                     if finish == "MAX_TOKENS":
+                        raise RuntimeError(
+                            "API Gemini atingiu MAX_TOKENS antes de responder; "
+                            "tente GEMINI_THINKING_LEVEL=minimal."
+                        )
+                    raise RuntimeError(
+                        f"API Gemini retornou texto vazio (finishReason={finish or '?'})."
+                    )
+
+                response_parts: list[dict[str, Any]] = []
+                for call in fn_calls:
+                    name = str(call.get("name") or "")
+                    raw_args = call.get("args")
+                    args: dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
+
+                    approved = True
+                    if name in MUTATING_TOOLS and confirm_fn is not None:
+                        try:
+                            preview = self.toolbox.preview_action(name, args)
+                        except PermissionError as exc:
+                            output = f"Erro: {exc}"
+                            approved = False
+                        else:
+                            approved = bool(confirm_fn(preview))
+                            output = (
+                                self.toolbox.execute(name, args)
+                                if approved
+                                else "Ação cancelada pelo usuário."
+                            )
+                    else:
+                        output = self.toolbox.execute(name, args)
+
+                    event = CodingToolEvent(
+                        tool_name=name, args=args, output=output, approved=approved
+                    )
+                    events.append(event)
+                    if on_tool_event is not None:
+                        on_tool_event(event)
+
+                    response_parts.append(
+                        {"functionResponse": {"name": name, "response": {"output": output}}}
+                    )
+
+                self.history.append({"role": "user", "parts": response_parts})
+        except Exception:
+            if not events:
+                del self.history[history_len_before:]
+            raise
+
+        return (
+            "Atingi o limite máximo de passos de ferramenta neste turno. "
+            "Peça para continuar se quiser que eu prossiga."
+        ), events
+
+
+class OpenAICompatCodingAgent:
+    """Loop multi-passo com Function Calling OpenAI-compatible (Groq, xAI Grok, DeepSeek...)."""
+
+    def __init__(
+        self,
+        provider: OpenAICompatProvider,
+        toolbox: WorkspaceToolbox,
+        *,
+        max_tool_rounds: int = 12,
+        max_output_tokens: int = 4096,
+    ) -> None:
+        self.provider = provider
+        self.toolbox = toolbox
+        self.max_tool_rounds = max_tool_rounds
+        self.max_output_tokens = max_output_tokens
+        self.history: list[dict[str, Any]] = []
+
+    def reset(self) -> None:
+        self.history.clear()
+
+    def _call_api(self) -> dict[str, Any]:
+        sys_msg = {
+            "role": "system",
+            "content": _CODING_SYSTEM_PROMPT.format(
+                workspace=self.toolbox.root.name or str(self.toolbox.root)
+            ),
+        }
+        payload = {
+            "model": self.provider.model_name,
+            "messages": [sys_msg, *self.history],
+            "tools": WorkspaceToolbox.openai_tool_definitions(),
+            "tool_choice": "auto",
+            "temperature": self.provider.temperature,
+            "max_tokens": self.max_output_tokens,
+        }
+        return self.provider.post_chat_completions(payload)
+
+    def run_turn(
+        self,
+        question: str,
+        *,
+        confirm_fn: Callable[[ToolActionPreview], bool] | None = None,
+        on_tool_event: Callable[[CodingToolEvent], None] | None = None,
+    ) -> tuple[str, list[CodingToolEvent]]:
+        history_len_before = len(self.history)
+        self.history.append({"role": "user", "content": question})
+        events: list[CodingToolEvent] = []
+
+        try:
+            for _ in range(self.max_tool_rounds):
+                body = self._call_api()
+                choices = body.get("choices") or []
+                if not choices:
+                    raise RuntimeError(f"API {self.provider.display_name} não retornou resposta.")
+
+                choice = choices[0]
+                finish = str(choice.get("finish_reason") or "")
+                msg = choice.get("message") or {}
+                tool_calls = msg.get("tool_calls") or []
+
+                assistant_entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": msg.get("content") or "",
+                }
+                if tool_calls:
+                    assistant_entry["tool_calls"] = tool_calls
+                self.history.append(assistant_entry)
+
+                if not tool_calls:
+                    answer = str(msg.get("content") or "").strip()
+                    if not answer:
+                        raise RuntimeError(
+                            f"API {self.provider.display_name} retornou texto vazio "
+                            f"(finish_reason={finish or '?'})."
+                        )
+                    if finish == "length":
                         answer += "\n\n(resposta cortada pelo limite de tokens)"
                     return answer, events
-                if finish == "MAX_TOKENS":
-                    raise RuntimeError(
-                        "API Gemini atingiu MAX_TOKENS antes de responder; "
-                        "tente GEMINI_THINKING_LEVEL=minimal."
-                    )
-                raise RuntimeError(
-                    f"API Gemini retornou texto vazio (finishReason={finish or '?'})."
-                )
 
-            response_parts: list[dict[str, Any]] = []
-            for call in fn_calls:
-                name = str(call.get("name") or "")
-                raw_args = call.get("args")
-                args: dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
-
-                approved = True
-                if name in MUTATING_TOOLS and confirm_fn is not None:
-                    try:
-                        preview = self.toolbox.preview_action(name, args)
-                    except PermissionError as exc:
-                        output = f"Erro: {exc}"
-                        approved = False
+                for call in tool_calls:
+                    call_id = str(call.get("id") or "call_0")
+                    fn = call.get("function") or {}
+                    name = str(fn.get("name") or "")
+                    raw_args = fn.get("arguments")
+                    if isinstance(raw_args, str):
+                        try:
+                            parsed = json.loads(raw_args) if raw_args.strip() else {}
+                        except json.JSONDecodeError:
+                            parsed = {}
+                    elif isinstance(raw_args, dict):
+                        parsed = raw_args
                     else:
-                        approved = bool(confirm_fn(preview))
-                        output = (
-                            self.toolbox.execute(name, args)
-                            if approved
-                            else "Ação cancelada pelo usuário."
-                        )
-                else:
-                    output = self.toolbox.execute(name, args)
+                        parsed = {}
+                    args: dict[str, Any] = dict(parsed) if isinstance(parsed, dict) else {}
 
-                event = CodingToolEvent(
-                    tool_name=name, args=args, output=output, approved=approved
-                )
-                events.append(event)
-                if on_tool_event is not None:
-                    on_tool_event(event)
+                    approved = True
+                    if name in MUTATING_TOOLS and confirm_fn is not None:
+                        try:
+                            preview = self.toolbox.preview_action(name, args)
+                        except PermissionError as exc:
+                            output = f"Erro: {exc}"
+                            approved = False
+                        else:
+                            approved = bool(confirm_fn(preview))
+                            output = (
+                                self.toolbox.execute(name, args)
+                                if approved
+                                else "Ação cancelada pelo usuário."
+                            )
+                    else:
+                        output = self.toolbox.execute(name, args)
 
-                response_parts.append(
-                    {"functionResponse": {"name": name, "response": {"output": output}}}
-                )
+                    event = CodingToolEvent(
+                        tool_name=name, args=args, output=output, approved=approved
+                    )
+                    events.append(event)
+                    if on_tool_event is not None:
+                        on_tool_event(event)
 
-            self.history.append({"role": "user", "parts": response_parts})
+                    self.history.append(
+                        {"role": "tool", "tool_call_id": call_id, "content": output}
+                    )
+        except Exception:
+            if not events:
+                del self.history[history_len_before:]
+            raise
 
         return (
             "Atingi o limite máximo de passos de ferramenta neste turno. "
@@ -244,7 +387,7 @@ class GeminiCodingAgent:
 
 
 class HybridCodingCLI:
-    """Orquestra Mnemosine 332M local (lazy), Qwen local e Gemini Coding Agent no terminal."""
+    """Orquestra Mnemosine 332M local, Qwen local e cadeia de APIs (Gemini/Groq/DeepSeek/Grok)."""
 
     def __init__(
         self,
@@ -252,6 +395,8 @@ class HybridCodingCLI:
         *,
         gemini_provider: GeminiAPIProvider | None = None,
         qwen_provider: QwenLocalProvider | None = None,
+        extra_providers: dict[str, OpenAICompatProvider] | None = None,
+        provider_chain: tuple[str, ...] | None = None,
         mnemosine_loader: Callable[[], MnemosineLocalProvider | None] | None = None,
         retriever_fn: Callable[[str], list[tuple[str, str]]] | None = None,
         flywheel_logger: FlywheelLogger | None = None,
@@ -260,6 +405,14 @@ class HybridCodingCLI:
         self.toolbox = toolbox
         self.gemini = gemini_provider or GeminiAPIProvider()
         self.qwen = qwen_provider or QwenLocalProvider()
+        self.extra_providers: dict[str, OpenAICompatProvider] = (
+            dict(extra_providers)
+            if extra_providers is not None
+            else build_openai_compat_providers()
+        )
+        self.provider_chain = (
+            tuple(provider_chain) if provider_chain is not None else parse_provider_chain()
+        )
         self._mnemosine_loader = mnemosine_loader
         self._mnemosine: MnemosineLocalProvider | None = None
         self._mnemosine_attempted = False
@@ -270,6 +423,13 @@ class HybridCodingCLI:
             toolbox=self.toolbox,
             max_tool_rounds=max_tool_rounds,
         )
+        self.coding_agents: dict[str, Any] = {"gemini": self.coding_agent}
+        for name, prov in self.extra_providers.items():
+            self.coding_agents[name] = OpenAICompatCodingAgent(
+                provider=prov,
+                toolbox=self.toolbox,
+                max_tool_rounds=max_tool_rounds,
+            )
 
     def _get_mnemosine(self) -> MnemosineLocalProvider | None:
         if not self._mnemosine_attempted:
@@ -282,8 +442,17 @@ class HybridCodingCLI:
     def mnemosine_loaded(self) -> bool:
         return self._mnemosine is not None
 
+    def _configured_external_names(self) -> list[str]:
+        active: list[str] = []
+        for name in self.provider_chain:
+            agent = self.coding_agents.get(name)
+            if agent is not None and agent.provider.is_configured:
+                active.append(name)
+        return active
+
     def reset_session(self) -> None:
-        self.coding_agent.reset()
+        for agent in self.coding_agents.values():
+            agent.reset()
 
     def status_lines(self) -> list[str]:
         mn_state = (
@@ -291,12 +460,16 @@ class HybridCodingCLI:
             if self._mnemosine is not None
             else ("sob demanda" if self._mnemosine_loader is not None else "desativado")
         )
-        gem_state = f"{self.gemini.model_name} ✓" if self.gemini.is_configured else "sem chave"
+        active_apis = [
+            f"{name} ({self.coding_agents[name].provider.model_name} ✓)"
+            for name in self._configured_external_names()
+        ]
+        api_summary = " -> ".join(active_apis) if active_apis else "nenhuma chave configurada"
         qwen_state = "carregado" if self.qwen.is_loaded else "sob demanda"
         lines = [
             f"Workspace : {self.toolbox.root}",
             f"Mnemosine : 332M local ({mn_state})",
-            f"Gemini    : {gem_state}",
+            f"APIs      : {api_summary}",
             f"Qwen      : {self.qwen.model_id.split('/')[-1]} ({qwen_state})",
         ]
         if self.flywheel_logger is not None:
@@ -315,9 +488,11 @@ class HybridCodingCLI:
         except Exception:
             return []
 
-    def _log_gemini_turn(
+    def _log_teacher_turn(
         self,
         *,
+        provider_name: str,
+        provider_label: str,
         question: str,
         answer: str,
         events: list[CodingToolEvent],
@@ -337,8 +512,6 @@ class HybridCodingCLI:
                 ):
                     uses_private = True
                     break
-        # Quando houve ferramentas de workspace, guarda só o resumo curto (evita colar código
-        # gigante no JSONL; para o escalar-v1 o que importa é o prompt -> <escalar>).
         stored_response = answer[:400] if events else answer
         self.flywheel_logger.log_record(
             prompt=question,
@@ -347,11 +520,72 @@ class HybridCodingCLI:
             rating=1,
             private=uses_private,
             rejected=rejected,
-            provider=self.gemini.name,
-            provider_label=self.gemini.label,
+            provider=provider_name,
+            provider_label=provider_label,
             escalated=escalated,
             escalation_reason=escalation_reason,
         )
+
+    def _run_external_failover(
+        self,
+        question: str,
+        *,
+        t0: float,
+        base_reason: str,
+        confirm_fn: Callable[[ToolActionPreview], bool] | None,
+        on_tool_event: Callable[[CodingToolEvent], None] | None,
+        private_docs: set[str] | None,
+        rejected: str | None = None,
+    ) -> CodingTurnResult:
+        """Tenta cada API configurada na ordem `provider_chain` (failover automático em 429)."""
+        active_names = self._configured_external_names()
+        if not active_names:
+            raise RuntimeError(
+                "Nenhuma API externa configurada. Defina GEMINI_API_KEY, GROQ_API_KEY, "
+                "DEEPSEEK_API_KEY ou XAI_API_KEY em `deploy/macmini/mnemosine.env`."
+            )
+
+        failures: list[str] = []
+        for name in active_names:
+            agent = self.coding_agents[name]
+            prov = agent.provider
+            try:
+                answer, events = agent.run_turn(
+                    question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
+                )
+            except Exception as exc:
+                failures.append(f"{prov.label} falhou: {exc}")
+                continue
+
+            effective_reason = "tarefa de código/workspace" if events else base_reason
+            full_reason = (
+                effective_reason
+                if not failures
+                else f"{effective_reason} · failover ({'; '.join(failures)})"
+            )
+            self._log_teacher_turn(
+                provider_name=prov.name,
+                provider_label=prov.label,
+                question=question,
+                answer=answer,
+                events=events,
+                private_docs=private_docs,
+                rejected=rejected,
+                escalated=True,
+                escalation_reason=full_reason,
+            )
+            return CodingTurnResult(
+                question=question,
+                answer=answer,
+                provider=prov.name,
+                provider_label=prov.label,
+                escalated=True,
+                escalation_reason=full_reason,
+                tool_events=events,
+                elapsed_sec=time.perf_counter() - t0,
+            )
+
+        raise RuntimeError("Todas as APIs configuradas falharam: " + " | ".join(failures))
 
     def ask(
         self,
@@ -362,7 +596,7 @@ class HybridCodingCLI:
         on_tool_event: Callable[[CodingToolEvent], None] | None = None,
         private_docs: set[str] | None = None,
     ) -> CodingTurnResult:
-        """Processa a pergunta no modo escolhido (`auto`, `mnemosine`, `qwen` ou `gemini`)."""
+        """Processa a pergunta no modo escolhido (`auto`, `mnemosine`, `qwen` ou provedor API)."""
         if mode not in VALID_MODES:
             raise ValueError(f"Modo inválido: {mode!r}. Use um de {VALID_MODES}.")
 
@@ -408,14 +642,20 @@ class HybridCodingCLI:
                 elapsed_sec=time.perf_counter() - t0,
             )
 
-        if mode == "gemini":
-            answer, events = self.coding_agent.run_turn(
+        if mode in EXTERNAL_PROVIDER_NAMES:
+            agent = self.coding_agents.get(mode)
+            if agent is None:
+                raise RuntimeError(f"Provedor desconhecido: {mode!r}.")
+            prov = agent.provider
+            answer, events = agent.run_turn(
                 question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
             )
             reason = (
                 "tarefa de código/workspace" if (events or is_workspace_task(question)) else None
             )
-            self._log_gemini_turn(
+            self._log_teacher_turn(
+                provider_name=prov.name,
+                provider_label=prov.label,
                 question=question,
                 answer=answer,
                 events=events,
@@ -426,26 +666,26 @@ class HybridCodingCLI:
             return CodingTurnResult(
                 question=question,
                 answer=answer,
-                provider=self.gemini.name,
-                provider_label=self.gemini.label,
+                provider=prov.name,
+                provider_label=prov.label,
                 tool_events=events,
                 elapsed_sec=time.perf_counter() - t0,
             )
 
-        # Modo "auto": tarefas de código/workspace -> Gemini Coding Agent;
-        # contas rápidas e perguntas ancoradas nas notas locais -> Mnemosine 332M local.
+        # Modo "auto": contas e notas ancoradas -> Mnemosine 332M; código/resto -> cadeia de APIs
+        has_any_api = bool(self._configured_external_names())
         workspace_task = is_workspace_task(question)
         can_try_local = self._mnemosine_loader is not None and not workspace_task
         if can_try_local:
             local_eligible = is_math_question(question) or is_kb_grounded(
                 question, self._retrieve_notes(question), private_docs=private_docs
             )
-            if local_eligible or not self.gemini.is_configured:
+            if local_eligible or not has_any_api:
                 mn = self._get_mnemosine()
                 if mn is not None:
                     local_res = mn.ask(question)
                     abstain_reason = mnemosine_abstained(local_res)
-                    if abstain_reason is None or not self.gemini.is_configured:
+                    if abstain_reason is None or not has_any_api:
                         return CodingTurnResult(
                             question=question,
                             answer=local_res.final_answer,
@@ -454,54 +694,26 @@ class HybridCodingCLI:
                             escalation_reason=abstain_reason,
                             elapsed_sec=time.perf_counter() - t0,
                         )
-                    # Absteve com Gemini disponível -> escala
-                    answer, events = self.coding_agent.run_turn(
-                        question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
-                    )
-                    self._log_gemini_turn(
-                        question=question,
-                        answer=answer,
-                        events=events,
+                    return self._run_external_failover(
+                        question,
+                        t0=t0,
+                        base_reason=abstain_reason,
+                        confirm_fn=confirm_fn,
+                        on_tool_event=on_tool_event,
                         private_docs=private_docs,
                         rejected=local_res.final_answer,
-                        escalated=True,
-                        escalation_reason=abstain_reason,
-                    )
-                    return CodingTurnResult(
-                        question=question,
-                        answer=answer,
-                        provider=self.gemini.name,
-                        provider_label=self.gemini.label,
-                        escalated=True,
-                        escalation_reason=abstain_reason,
-                        tool_events=events,
-                        elapsed_sec=time.perf_counter() - t0,
                     )
 
         reason = (
             "tarefa de código/workspace"
-            if (workspace_task)
+            if workspace_task
             else "fora da base local (sem cobertura nas notas)"
         )
-        answer, events = self.coding_agent.run_turn(
-            question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
-        )
-        effective_reason = "tarefa de código/workspace" if events else reason
-        self._log_gemini_turn(
-            question=question,
-            answer=answer,
-            events=events,
+        return self._run_external_failover(
+            question,
+            t0=t0,
+            base_reason=reason,
+            confirm_fn=confirm_fn,
+            on_tool_event=on_tool_event,
             private_docs=private_docs,
-            escalated=True,
-            escalation_reason=effective_reason,
-        )
-        return CodingTurnResult(
-            question=question,
-            answer=answer,
-            provider=self.gemini.name,
-            provider_label=self.gemini.label,
-            escalated=True,
-            escalation_reason=effective_reason,
-            tool_events=events,
-            elapsed_sec=time.perf_counter() - t0,
         )

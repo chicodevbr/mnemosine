@@ -26,6 +26,7 @@ from mnemosine.agents import (
     ToolAgent,
     ToolRegistry,
     agent_protocol_from_payload,
+    build_openai_compat_providers,
     make_bm25_search_tool,
     make_calc_tool,
     uses_private_docs,
@@ -498,15 +499,17 @@ def create_demo() -> Any:
         return [(chunk.source, chunk.text) for chunk, score in hits if score >= 0.5]
 
     flywheel_logger = FlywheelLogger(FLYWHEEL_LOG_PATH) if FLYWHEEL_LOG_PATH is not None else None
+    extra_providers = build_openai_compat_providers()
     router = HybridRouter(
         mnemosine=MnemosineLocalProvider(
             agent=agent, max_steps=3, max_tokens_per_step=90, temperature=0.0
         ),
         qwen=QwenLocalProvider(),
         gemini=GeminiAPIProvider(),
+        extra_providers=extra_providers,
         retriever_fn=_retrieve_snippets,
         flywheel_logger=flywheel_logger,
-        # MNEMOSINE_QWEN_FALLBACK=1: no modo auto, usa o Qwen local se o Gemini falhar
+        # MNEMOSINE_QWEN_FALLBACK=1: no modo auto, usa o Qwen local se todas as APIs falharem
         qwen_fallback=os.environ.get("MNEMOSINE_QWEN_FALLBACK", "0").strip() == "1",
     )
     last_result: list[RouteResult | None] = [None]
@@ -661,13 +664,25 @@ def create_demo() -> Any:
                 for label, prompt in QUICK_PROMPTS
             ]
 
+        mode_choices = [
+            ("⚡ Auto (Mnemosine → APIs)", "auto"),
+            ("🧠 Mnemosine 332M", "mnemosine"),
+            ("🦙 Qwen (local)", "qwen"),
+            ("✨ Gemini", "gemini"),
+        ]
+        extra_labels = {
+            "groq": "⚡ Groq",
+            "deepseek": "🐋 DeepSeek",
+            "grok": "𝕏 Grok",
+            "openai": "🔌 OpenAI",
+        }
+        for pname, plabel in extra_labels.items():
+            prov = extra_providers.get(pname)
+            if prov is not None and prov.is_configured:
+                mode_choices.append((plabel, pname))
+
         mode_selector = gr.Radio(
-            choices=[
-                ("⚡ Auto (Mnemosine → Gemini)", "auto"),
-                ("🧠 Mnemosine 332M", "mnemosine"),
-                ("🦙 Qwen 1.5B (local)", "qwen"),
-                ("✨ Gemini (API)", "gemini"),
-            ],
+            choices=mode_choices,
             value="auto",
             show_label=False,
             elem_id="mn-mode-bar",

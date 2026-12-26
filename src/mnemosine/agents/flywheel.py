@@ -37,7 +37,7 @@ from mnemosine.agents.router import (
 from mnemosine.agents.tools import ToolRegistry
 from mnemosine.rag.bm25 import normalize_pt_tokens
 
-TEACHER_PROVIDERS = frozenset({"gemini", "qwen"})
+TEACHER_PROVIDERS = frozenset({"gemini", "qwen", "groq", "grok", "deepseek", "openai"})
 
 
 def _chave(texto: str) -> str:

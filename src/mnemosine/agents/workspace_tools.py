@@ -465,3 +465,29 @@ class WorkspaceToolbox:
                 },
             },
         ]
+
+    @classmethod
+    def openai_tool_definitions(cls) -> list[dict[str, Any]]:
+        """Converte as declarações de ferramentas para o formato OpenAI/Groq/Grok/DeepSeek."""
+
+        def _lowercase_types(node: Any) -> Any:
+            if isinstance(node, dict):
+                return {
+                    k: (v.lower() if k == "type" and isinstance(v, str) else _lowercase_types(v))
+                    for k, v in node.items()
+                }
+            if isinstance(node, list):
+                return [_lowercase_types(item) for item in node]
+            return node
+
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": decl["name"],
+                    "description": decl["description"],
+                    "parameters": _lowercase_types(decl["parameters"]),
+                },
+            }
+            for decl in cls.gemini_function_declarations()
+        ]

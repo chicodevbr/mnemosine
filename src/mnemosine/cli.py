@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 
 from mnemosine.agents import (
+    EXTERNAL_PROVIDER_NAMES,
     VALID_MODES,
     CodingToolEvent,
     CodingTurnResult,
@@ -48,6 +49,7 @@ from mnemosine.agents import (
     agent_protocol_from_payload,
     make_bm25_search_tool,
     make_calc_tool,
+    parse_provider_chain,
 )
 from mnemosine.quant import optimize_for_cpu_inference
 from mnemosine.rag import BM25Retriever
@@ -299,6 +301,11 @@ def print_config_report(
     print(f"  notas           : {notes_dir} [{_estado(notes_dir)}]")
     print(f"  flywheel        : {flywheel_path or 'desativado'}")
     print(f"  GEMINI_API_KEY  : {'definida' if os.environ.get('GEMINI_API_KEY') else 'ausente'}")
+    print(f"  GROQ_API_KEY    : {'definida' if os.environ.get('GROQ_API_KEY') else 'ausente'}")
+    print(f"  DEEPSEEK_API_KEY: {'definida' if os.environ.get('DEEPSEEK_API_KEY') else 'ausente'}")
+    grok_set = bool(os.environ.get("XAI_API_KEY") or os.environ.get("GROK_API_KEY"))
+    print(f"  XAI/GROK_API_KEY: {'definida' if grok_set else 'ausente'}")
+    print(f"  cadeia failover : {' -> '.join(parse_provider_chain())}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -507,7 +514,8 @@ def main(argv: list[str] | None = None) -> None:
         print(_c(f"   {line}", "2"))
     print(
         _c(
-            "   Comandos: /auto /mnemosine /qwen /gemini /aprovar /status /clear /yes /ask /help\n",
+            "   Modos: /auto /mnemosine /qwen /gemini /groq /deepseek /grok /openai\n"
+            "   Ações: /aprovar /status /clear /yes /ask /help | sair\n",
             "2",
         )
     )
@@ -546,7 +554,11 @@ def main(argv: list[str] | None = None) -> None:
                     flywheel_logger.log_record(
                         prompt=turn.question,
                         response=turn.answer[:400] if turn.tool_events else turn.answer,
-                        source="teacher" if turn.provider in {"gemini", "qwen"} else "user",
+                        source=(
+                            "teacher"
+                            if turn.provider in (*EXTERNAL_PROVIDER_NAMES, "qwen")
+                            else "user"
+                        ),
                         rating=1,
                         verified=True,
                         private=uses_priv,
@@ -577,12 +589,16 @@ def main(argv: list[str] | None = None) -> None:
                 print(_c("✓ Confirmação manual [s/N] ligada.", "32"))
             elif cmd == "help":
                 print(
-                    "  /auto       Mnemosine local para contas/notas; Gemini p/ código/workspace\n"
+                    "  /auto       Mnemosine local (contas/notas) + failover de APIs p/ código\n"
                     "  /mnemosine  Força Mnemosine 332M local\n"
                     "  /qwen       Força Qwen local offline\n"
-                    "  /gemini     Força Gemini Coding Agent (arquivos, diff, terminal)\n"
+                    "  /gemini     Força Google Gemini (arquivos, diff, terminal)\n"
+                    "  /groq       Força Groq (Llama 3.3 70B, tier grátis rápido)\n"
+                    "  /deepseek   Força DeepSeek (deepseek-chat)\n"
+                    "  /grok       Força xAI Grok (grok-3-mini)\n"
+                    "  /openai     Força endpoint OpenAI-compatible (OpenAI/OpenRouter/Ollama)\n"
                     "  /aprovar    Confirma a última resposta (verified=true) no flywheel\n"
-                    "  /status     Mostra motores, workspace e contador do flywheel\n"
+                    "  /status     Mostra motores, cadeia de failover e contador do flywheel\n"
                     "  /clear      Limpa memória da sessão de código\n"
                     "  /yes | /ask Liga/desliga confirmação automática de edições\n"
                     "  sair        Encerra o CLI"
