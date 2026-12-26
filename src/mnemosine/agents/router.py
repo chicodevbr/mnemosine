@@ -31,7 +31,7 @@ from typing import Any
 from mnemosine.agents.loop import AgentResult, AgentStep, ToolAgent
 
 DEFAULT_QWEN_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 _GEMINI_ENDPOINT = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 )

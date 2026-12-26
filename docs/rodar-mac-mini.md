@@ -116,7 +116,7 @@ A interface web e o `scripts/agent_chat.py` agora vêm com **roteamento híbrido
    ```bash
    cat >> deploy/macmini/mnemosine.env <<'EOF'
    GEMINI_API_KEY=COLE_SUA_CHAVE_AQUI
-   GEMINI_MODEL=gemini-2.5-flash
+   GEMINI_MODEL=gemini-3.5-flash-lite
    EOF
    ```
 2. **(Opcional) Habilitar Qwen local sob demanda:** instale apenas `transformers` com *wheels* prontos para macOS Catalina Intel (sem `datasets`/`pyarrow`):

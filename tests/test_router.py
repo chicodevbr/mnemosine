@@ -57,8 +57,8 @@ class _StubQwen:
 
 class _StubGemini:
     name = "gemini"
-    model_name = "gemini-2.5-flash"
-    label = "gemini-2.5-flash (API Google)"
+    model_name = "gemini-3.5-flash-lite"
+    label = "gemini-3.5-flash-lite (API Google)"
 
     def __init__(self, reply: str = "Resposta Gemini", configured: bool = True) -> None:
         self.reply = reply
@@ -246,7 +246,7 @@ def test_gemini_api_provider_sends_header_key_and_parses_response(
 
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
 
-    provider = GeminiAPIProvider(api_key="TEST_SECRET_KEY", model_name="gemini-2.5-flash")
+    provider = GeminiAPIProvider(api_key="TEST_SECRET_KEY", model_name="gemini-3.5-flash-lite")
     answer = provider.ask(
         "Resuma minha nota.",
         context_snippets=[("nota.txt", "Mnemosine roda no Mac mini em 9,8s.")],
@@ -279,12 +279,12 @@ def test_qwen_provider_defaults_and_ui_badge_formatting() -> None:
         num_steps=0,
         elapsed_sec=1.2,
         show_trace=True,
-        provider_label="gemini-2.5-flash (API Google)",
+        provider_label="gemini-3.5-flash-lite (API Google)",
         escalated=True,
         escalation_reason="tarefa de código",
         context_docs=["nota.txt"],
     )
-    assert "gemini-2.5-flash (API Google)" in html_out
+    assert "gemini-3.5-flash-lite (API Google)" in html_out
     assert "escalado: tarefa de código" in html_out
     assert "nota.txt" in html_out
 
