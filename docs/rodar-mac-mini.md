@@ -109,7 +109,7 @@ Abra no navegador do Mac mini: **`http://localhost:7860`**
 A interface web e o `scripts/agent_chat.py` agora vêm com **roteamento híbrido de 3 camadas**:
 - **`⚡ Auto` (padrão na web):** tenta o **Mnemosine 332M** local primeiro (`calc` + `busca` nas suas notas). Se ele se abstiver ou o pedido for código/prompt longo, escala automaticamente para o **Google Gemini** (enviando trechos relevantes das suas notas locais!).
 - **`🧠 Mnemosine 332M`:** força 100% local no seu modelo.
-- **`🦙 Qwen 1.5B (local)`:** carrega `Qwen/Qwen2.5-1.5B-Instruct` **sob demanda** (só ocupa RAM na primeira vez que você selecionar; ~3 GB RAM, ~45s no i5 2012).
+- **`🦙 Qwen 1.5B (local)`:** carrega `Qwen/Qwen2.5-1.5B-Instruct` **sob demanda** (só ocupa RAM na primeira vez que você selecionar; ~6 GB de RAM em float32 na CPU, ~45s no i5 2012).
 - **`✨ Gemini (API)`:** chama a API REST do Google Gemini direto (`urllib` puro, zero SDK extra).
 
 1. **Ativar Google Gemini** (crie uma chave em https://aistudio.google.com/apikey) no seu `deploy/macmini/mnemosine.env`:
@@ -128,7 +128,12 @@ A interface web e o `scripts/agent_chat.py` agora vêm com **roteamento híbrido
    ```bash
    uv run python scripts/agent_chat.py --checkpoint runs/332m/tool_agent_int8.pt --tokenizer runs/332m/tokenizer.json --cpu-backend fp32 --mode auto --flywheel-log runs/332m/flywheel/escalations.jsonl --show-trace
    ```
-4. **Coleta automática para o Mnemosine aprender (*Data Flywheel*):**
+4. **Quando a escalada não acontece ou o Qwen responde mal (o que conferir):**
+   - **Gemini falhou (sem rede, cota 429, bloqueio):** no modo `auto` a resposta não quebra mais. Fica a resposta do Mnemosine, e o motivo da falha aparece na etiqueta de escalada. Para usar o Qwen nesses casos, ligue `MNEMOSINE_QWEN_FALLBACK=1` no `mnemosine.env`.
+   - **"Gemini gastou o limite de tokens antes de responder":** os Gemini 3.x raciocinam antes de responder, e esses tokens contam no limite. Defina `GEMINI_THINKING_LEVEL=minimal`.
+   - **Qwen demora muito:** baixe o modelo uma vez antes de subir (`uv run --no-sync python -c "from transformers import AutoModelForCausalLM as M; M.from_pretrained('Qwen/Qwen2.5-1.5B-Instruct')"`), para o primeiro uso na interface não incluir o download. Respostas mais curtas: `MNEMOSINE_QWEN_MAX_TOKENS=160`. Mais leve ainda: `MNEMOSINE_QWEN_MODEL=Qwen/Qwen2.5-0.5B-Instruct` (pior em qualidade).
+   - **Qwen respondendo com a nota errada:** ele agora só recebe as notas que cobrem a pergunta. Notas sem relação, como a de Brasília numa pergunta sobre a França, ficam de fora.
+5. **Coleta automática para o Mnemosine aprender (*Data Flywheel*):**
    Ao rodar `./deploy/macmini/iniciar.sh`, toda escalada para **Gemini** ou **Qwen** já é gravada em `runs/332m/flywheel/escalations.jsonl` (com `private=true` automático se usou alguma nota pessoal sua, para não vazar dados privados para o treino). Quando juntar exemplos suficientes, transforme em dataset de SFT/LoRA com:
    ```bash
    uv run python scripts/curate_feedback.py --feedback runs/332m/flywheel/escalations.jsonl --output runs/332m/flywheel/flywheel_sft.jsonl

@@ -190,6 +190,7 @@ def main() -> None:
         gemini=GeminiAPIProvider(model_name=args.gemini_model),
         retriever_fn=_retrieve_snippets,
         flywheel_logger=flywheel_logger,
+        qwen_fallback=os.environ.get("MNEMOSINE_QWEN_FALLBACK", "0").strip() == "1",
     )
 
     quant_tag = payload.get("quantization") or "fp32"
