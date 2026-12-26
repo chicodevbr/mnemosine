@@ -1,0 +1,467 @@
+"""Ferramentas seguras de workspace para o Mnemosine CLI híbrido.
+
+Separa claramente ferramentas de leitura (seguras, executam direto) de ferramentas
+mutantes ou de shell (exigem confirmação `[s/N]` do usuário com prévia de diff).
+Todas as operações de arquivo bloqueiam saída do diretório `workspace_root`.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from mnemosine.agents.tools import safe_calc
+
+_IGNORED_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        "node_modules",
+        ".mypy_cache",
+        "runs",
+        "data",
+    }
+)
+
+_DANGEROUS_CMD_PATTERNS = (
+    re.compile(r"\brm\s+-[a-z]*r[a-z]*f", flags=re.IGNORECASE),
+    re.compile(r"\bsudo\b", flags=re.IGNORECASE),
+    re.compile(r"\bgit\s+push\s+.*--force\b", flags=re.IGNORECASE),
+    re.compile(r"\bgit\s+reset\s+--hard\b", flags=re.IGNORECASE),
+    re.compile(r"\bmkfs\b|\bdd\s+if=", flags=re.IGNORECASE),
+)
+
+MUTATING_TOOLS: frozenset[str] = frozenset({"edit_file", "write_file", "run_command"})
+
+
+@dataclass(frozen=True)
+class ToolActionPreview:
+    """Resumo legível de uma ação mutante exibido antes da confirmação do usuário."""
+
+    tool_name: str
+    summary: str
+    detail: str = ""
+    dangerous: bool = False
+
+
+class WorkspaceToolbox:
+    """Conjunto de ferramentas de leitura, edição e terminal confinadas ao workspace."""
+
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        max_file_bytes: int = 256 * 1024,
+        command_timeout: int = 60,
+        bm25_search_fn: Any = None,
+    ) -> None:
+        self.root = Path(root).resolve()
+        self.max_file_bytes = max_file_bytes
+        self.command_timeout = command_timeout
+        self.bm25_search_fn = bm25_search_fn
+
+    def resolve_path(self, rel_path: str) -> Path:
+        """Resolve `rel_path` dentro de `self.root` bloqueando path traversal (`..`)."""
+        raw = (rel_path or ".").strip()
+        candidate = (self.root / raw).resolve()
+        try:
+            candidate.relative_to(self.root)
+        except ValueError as exc:
+            raise PermissionError(
+                f"Acesso bloqueado: '{rel_path}' está fora do workspace ({self.root})."
+            ) from exc
+        return candidate
+
+    def _rel(self, path: Path) -> str:
+        return str(path.relative_to(self.root)) if path != self.root else "."
+
+    # ------------------------------------------------------------------ leitura
+
+    def list_files(self, path: str = ".", max_entries: int = 200) -> str:
+        """Lista arquivos do workspace ignorando diretórios pesados/internos."""
+        base = self.resolve_path(path)
+        if not base.exists():
+            return f"Erro: caminho não encontrado: {path}"
+        if base.is_file():
+            return self._rel(base)
+
+        entries: list[str] = []
+        for item in sorted(base.rglob("*")):
+            parts = item.relative_to(self.root).parts
+            if any(part in _IGNORED_DIRS for part in parts):
+                continue
+            if item.is_file():
+                entries.append(self._rel(item))
+                if len(entries) >= max_entries:
+                    entries.append(f"... (truncado em {max_entries} arquivos)")
+                    break
+        return "\n".join(entries) if entries else "(nenhum arquivo encontrado)"
+
+    def read_file(self, path: str, start_line: int = 1, end_line: int = 200) -> str:
+        """Lê trecho numerado de um arquivo de texto dentro do workspace."""
+        target = self.resolve_path(path)
+        if not target.is_file():
+            return f"Erro: arquivo não encontrado: {path}"
+        size = target.stat().st_size
+        if size > self.max_file_bytes:
+            return (
+                f"Erro: arquivo '{path}' tem {size:,} bytes (limite {self.max_file_bytes:,})."
+            )
+        raw = target.read_bytes()
+        if b"\x00" in raw[:4096]:
+            return f"Erro: '{path}' parece ser um arquivo binário."
+
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        start = max(1, int(start_line))
+        end = min(len(lines), max(start, int(end_line)))
+        numbered = [f"{idx:4d} | {lines[idx - 1]}" for idx in range(start, end + 1)]
+        header = f"Arquivo: {self._rel(target)} (linhas {start}-{end} de {len(lines)})"
+        return header + "\n" + "\n".join(numbered)
+
+    def grep_text(self, pattern: str, path: str = ".", max_matches: int = 60) -> str:
+        """Busca texto ou regex nos arquivos de código do workspace."""
+        if not (pattern or "").strip():
+            return "Erro: informe um padrão de busca não vazio."
+        base = self.resolve_path(path)
+        if not base.exists():
+            return f"Erro: caminho não encontrado: {path}"
+        try:
+            regex = re.compile(pattern, flags=re.IGNORECASE)
+        except re.error:
+            regex = re.compile(re.escape(pattern), flags=re.IGNORECASE)
+
+        files = [base] if base.is_file() else sorted(base.rglob("*"))
+        matches: list[str] = []
+        for file_path in files:
+            if not file_path.is_file():
+                continue
+            parts = file_path.relative_to(self.root).parts
+            if any(part in _IGNORED_DIRS for part in parts):
+                continue
+            if file_path.stat().st_size > self.max_file_bytes:
+                continue
+            raw = file_path.read_bytes()
+            if b"\x00" in raw[:2048]:
+                continue
+            rel = self._rel(file_path)
+            for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+                if regex.search(line):
+                    matches.append(f"{rel}:{lineno}: {line.strip()[:160]}")
+                    if len(matches) >= max_matches:
+                        matches.append(f"... (truncado em {max_matches} ocorrências)")
+                        return "\n".join(matches)
+        return "\n".join(matches) if matches else f"Nenhuma ocorrência de '{pattern}'."
+
+    # ------------------------------------------------------------------ previews mutantes
+
+    def preview_action(self, tool_name: str, args: dict[str, Any]) -> ToolActionPreview:
+        """Monta a prévia humana (com diff unificado) antes de pedir confirmação."""
+        if tool_name == "edit_file":
+            rel = str(args.get("path") or "")
+            target_str = str(args.get("target") or "")
+            replacement = str(args.get("replacement") or "")
+            target_path = self.resolve_path(rel)
+            if not target_path.is_file():
+                return ToolActionPreview(tool_name, f"Editar {rel} (arquivo não existe)")
+            before = target_path.read_text(encoding="utf-8", errors="replace")
+            if target_str not in before:
+                return ToolActionPreview(
+                    tool_name, f"Editar {rel} (trecho alvo não encontrado)"
+                )
+            after = before.replace(target_str, replacement, 1)
+            diff = "".join(
+                difflib.unified_diff(
+                    before.splitlines(keepends=True),
+                    after.splitlines(keepends=True),
+                    fromfile=f"a/{rel}",
+                    tofile=f"b/{rel}",
+                    n=2,
+                )
+            )
+            return ToolActionPreview(tool_name, f"Editar arquivo: {rel}", detail=diff[:3000])
+
+        if tool_name == "write_file":
+            rel = str(args.get("path") or "")
+            content = str(args.get("content") or "")
+            target_path = self.resolve_path(rel)
+            before = (
+                target_path.read_text(encoding="utf-8", errors="replace")
+                if target_path.is_file()
+                else ""
+            )
+            diff = "".join(
+                difflib.unified_diff(
+                    before.splitlines(keepends=True),
+                    content.splitlines(keepends=True),
+                    fromfile=f"a/{rel}" if before else "/dev/null",
+                    tofile=f"b/{rel}",
+                    n=2,
+                )
+            )
+            action = "Sobrescrever" if target_path.is_file() else "Criar"
+            return ToolActionPreview(
+                tool_name,
+                f"{action} arquivo: {rel} ({len(content.splitlines())} linhas)",
+                detail=diff[:3000],
+            )
+
+        if tool_name == "run_command":
+            cmd = str(args.get("command") or "").strip()
+            dangerous = any(pat.search(cmd) for pat in _DANGEROUS_CMD_PATTERNS)
+            return ToolActionPreview(
+                tool_name,
+                f"Executar comando no terminal: {cmd}",
+                detail="(AVISO: comando potencialmente destrutivo!)" if dangerous else "",
+                dangerous=dangerous,
+            )
+
+        return ToolActionPreview(tool_name, f"{tool_name}({args})")
+
+    # ------------------------------------------------------------------ escrita / shell
+
+    def edit_file(self, path: str, target: str, replacement: str) -> str:
+        """Substitui a primeira ocorrência exata de `target` por `replacement` em `path`."""
+        target_path = self.resolve_path(path)
+        if not target_path.is_file():
+            return f"Erro: arquivo não encontrado: {path}"
+        if not target:
+            return "Erro: `target` não pode ser vazio."
+        before = target_path.read_text(encoding="utf-8")
+        count = before.count(target)
+        if count == 0:
+            return f"Erro: trecho `target` não encontrado em '{path}'."
+        if count > 1:
+            return (
+                f"Erro: trecho `target` aparece {count} vezes em '{path}'. "
+                "Inclua mais linhas de contexto para tornar a edição única."
+            )
+        after = before.replace(target, replacement, 1)
+        target_path.write_text(after, encoding="utf-8")
+        return f"OK: arquivo '{self._rel(target_path)}' editado com sucesso."
+
+    def write_file(self, path: str, content: str) -> str:
+        """Cria ou sobrescreve arquivo de texto dentro do workspace."""
+        target_path = self.resolve_path(path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(content, encoding="utf-8")
+        return (
+            f"OK: arquivo '{self._rel(target_path)}' gravado "
+            f"({len(content.splitlines())} linhas)."
+        )
+
+    def run_command(self, command: str) -> str:
+        """Executa comando shell no diretório do workspace com timeout e saída limitada."""
+        cmd = (command or "").strip()
+        if not cmd:
+            return "Erro: comando vazio."
+        try:
+            proc = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=str(self.root),
+                capture_output=True,
+                text=True,
+                timeout=self.command_timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return f"Erro: comando excedeu o timeout de {self.command_timeout}s."
+        except OSError as exc:
+            return f"Erro ao executar comando: {exc}"
+
+        parts = [f"exit_code={proc.returncode}"]
+        if proc.stdout.strip():
+            parts.append("stdout:\n" + proc.stdout.strip()[:4000])
+        if proc.stderr.strip():
+            parts.append("stderr:\n" + proc.stderr.strip()[:2000])
+        return "\n".join(parts)
+
+    # ------------------------------------------------------------------ despacho unificado
+
+    def execute(self, tool_name: str, args: dict[str, Any]) -> str:
+        """Executa a ferramenta solicitada pelo modelo e devolve texto para o próximo turno."""
+        try:
+            if tool_name == "list_files":
+                return self.list_files(
+                    path=str(args.get("path") or "."),
+                    max_entries=int(args.get("max_entries") or 200),
+                )
+            if tool_name == "read_file":
+                return self.read_file(
+                    path=str(args.get("path") or ""),
+                    start_line=int(args.get("start_line") or 1),
+                    end_line=int(args.get("end_line") or 200),
+                )
+            if tool_name == "grep_text":
+                return self.grep_text(
+                    pattern=str(args.get("pattern") or ""),
+                    path=str(args.get("path") or "."),
+                    max_matches=int(args.get("max_matches") or 60),
+                )
+            if tool_name == "edit_file":
+                return self.edit_file(
+                    path=str(args.get("path") or ""),
+                    target=str(args.get("target") or ""),
+                    replacement=str(args.get("replacement") or ""),
+                )
+            if tool_name == "write_file":
+                return self.write_file(
+                    path=str(args.get("path") or ""),
+                    content=str(args.get("content") or ""),
+                )
+            if tool_name == "run_command":
+                return self.run_command(command=str(args.get("command") or ""))
+            if tool_name == "calc":
+                return safe_calc(str(args.get("expression") or ""))
+            if tool_name == "search_notes":
+                if self.bm25_search_fn is None:
+                    return "Nenhuma base de notas configurada."
+                hits = self.bm25_search_fn(str(args.get("query") or ""))
+                if not hits:
+                    return "Nenhuma nota relevante encontrada."
+                return "\n\n".join(f"[{src}]\n{txt}" for src, txt in hits)
+            return f"Erro: ferramenta desconhecida '{tool_name}'."
+        except PermissionError as exc:
+            return f"Erro: {exc}"
+        except Exception as exc:
+            return f"Erro em '{tool_name}': {exc}"
+
+    @staticmethod
+    def gemini_function_declarations() -> list[dict[str, Any]]:
+        """Declarações OpenAPI/Function Calling prontas para a REST API do Google Gemini."""
+        return [
+            {
+                "name": "list_files",
+                "description": (
+                    "Lista os arquivos do projeto dentro do workspace atual "
+                    "(ignora .git, .venv, __pycache__, runs e data)."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {
+                            "type": "STRING",
+                            "description": "Subdiretório relativo ao workspace (padrão '.').",
+                        }
+                    },
+                },
+            },
+            {
+                "name": "read_file",
+                "description": "Lê um arquivo de texto numerado dentro do workspace.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {
+                            "type": "STRING",
+                            "description": "Caminho relativo do arquivo.",
+                        },
+                        "start_line": {
+                            "type": "INTEGER",
+                            "description": "Linha inicial (1-indexada, padrão 1).",
+                        },
+                        "end_line": {
+                            "type": "INTEGER",
+                            "description": "Linha final inclusiva (padrão 200).",
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "grep_text",
+                "description": "Procura texto ou expressão regular nos arquivos do projeto.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "pattern": {
+                            "type": "STRING",
+                            "description": "Texto ou regex a procurar.",
+                        },
+                        "path": {
+                            "type": "STRING",
+                            "description": "Arquivo ou pasta relativa (padrão '.').",
+                        },
+                    },
+                    "required": ["pattern"],
+                },
+            },
+            {
+                "name": "edit_file",
+                "description": (
+                    "Substitui um trecho exato (`target`) por `replacement` em um arquivo "
+                    "existente. Sempre leia o arquivo antes e inclua contexto suficiente para "
+                    "o trecho ser único."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {"type": "STRING", "description": "Caminho relativo do arquivo."},
+                        "target": {"type": "STRING", "description": "Trecho exato atual."},
+                        "replacement": {"type": "STRING", "description": "Novo texto."},
+                    },
+                    "required": ["path", "target", "replacement"],
+                },
+            },
+            {
+                "name": "write_file",
+                "description": (
+                    "Cria um novo arquivo ou substitui o conteúdo completo de um arquivo."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {"type": "STRING", "description": "Caminho relativo do arquivo."},
+                        "content": {"type": "STRING", "description": "Conteúdo completo."},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+            {
+                "name": "run_command",
+                "description": (
+                    "Executa um comando no terminal dentro do workspace "
+                    "(ex.: pytest, ruff check ., git status, git diff)."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "command": {"type": "STRING", "description": "Comando shell a executar."}
+                    },
+                    "required": ["command"],
+                },
+            },
+            {
+                "name": "calc",
+                "description": "Avalia uma expressão aritmética exata com segurança.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "expression": {
+                            "type": "STRING",
+                            "description": "Expressão matemática (ex.: '48 * 25 / 100').",
+                        }
+                    },
+                    "required": ["expression"],
+                },
+            },
+            {
+                "name": "search_notes",
+                "description": "Consulta as notas pessoais salvas no índice BM25 local.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": {"type": "STRING", "description": "Termos da consulta."}
+                    },
+                    "required": ["query"],
+                },
+            },
+        ]

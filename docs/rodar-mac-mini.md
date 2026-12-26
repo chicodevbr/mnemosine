@@ -185,6 +185,29 @@ Em **Preferências do Sistema → Economizador de Energia**:
 
 ---
 
+## Passo 6 — Mnemosine CLI híbrido no terminal (estilo mini `agy` / Claude Code)
+
+Para usar o Mnemosine direto no terminal do Mac mini (lendo arquivos, buscando código, editando com prévia de *diff* colorido e rodando `pytest`/`git` com confirmação `[s/N]`):
+
+```bash
+uv run --no-sync python scripts/mnemosine_cli.py
+```
+
+- **Abre instantaneamente** (carrega o `deploy/macmini/mnemosine.env` sozinho e só carrega o Mnemosine 332M na RAM quando você faz uma pergunta local).
+- **No modo `auto`:** contas rápidas e consultas às suas notas rodam no **Mnemosine 332M** local; tarefas de arquivos, código, testes ou `git` usam o **Google Gemini** com Function Calling nativo.
+- **Para apontar para outro projeto no Mac mini:**
+  ```bash
+  uv run --no-sync python scripts/mnemosine_cli.py --workspace ~/meu-outro-projeto
+  ```
+- **Modo comando único (one-shot):**
+  ```bash
+  uv run --no-sync python scripts/mnemosine_cli.py -p "Liste os arquivos em scripts/ e resuma o que cada um faz"
+  ```
+- **Comandos dentro do CLI:** `/auto`, `/mnemosine`, `/qwen`, `/gemini`, `/status`, `/clear`, `/yes`, `/ask`, `/help`, `sair`.
+- **Segurança:** toda edição (`edit_file`/`write_file`) mostra *diff* antes de gravar, e comandos perigosos (`rm -rf`, `sudo`, `git push --force`) sempre pedem `[s/N]`.
+
+---
+
 ## Aceleração em CPU (já ativa por padrão!)
 
 A partir desta versão, tanto `scripts/agent_chat.py` quanto `spaces/mnemosine/app.py` aplicam **duas otimizações automáticas sem nenhuma dependência extra** (`--cpu-backend auto`):

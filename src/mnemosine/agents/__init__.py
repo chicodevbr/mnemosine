@@ -1,5 +1,12 @@
 """Agentes e Tool Calling do zero (`calc` seguro via AST, `busca` BM25 e loop ReAct)."""
 
+from mnemosine.agents.coding_agent import (
+    CodingToolEvent,
+    CodingTurnResult,
+    GeminiCodingAgent,
+    HybridCodingCLI,
+    is_workspace_task,
+)
 from mnemosine.agents.dataset import (
     ToolTrajectory,
     build_tool_prompt,
@@ -31,6 +38,11 @@ from mnemosine.agents.tools import (
     safe_calc,
     sanitize_user_question,
 )
+from mnemosine.agents.workspace_tools import (
+    MUTATING_TOOLS,
+    ToolActionPreview,
+    WorkspaceToolbox,
+)
 
 __all__ = [
     "Tool",
@@ -61,4 +73,12 @@ __all__ = [
     "HybridRouter",
     "should_pre_escalate",
     "mnemosine_abstained",
+    "MUTATING_TOOLS",
+    "ToolActionPreview",
+    "WorkspaceToolbox",
+    "CodingToolEvent",
+    "CodingTurnResult",
+    "GeminiCodingAgent",
+    "HybridCodingCLI",
+    "is_workspace_task",
 ]
