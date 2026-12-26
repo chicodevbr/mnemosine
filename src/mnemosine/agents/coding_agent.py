@@ -315,6 +315,44 @@ class HybridCodingCLI:
         except Exception:
             return []
 
+    def _log_gemini_turn(
+        self,
+        *,
+        question: str,
+        answer: str,
+        events: list[CodingToolEvent],
+        private_docs: set[str] | None = None,
+        rejected: str | None = None,
+        escalated: bool = False,
+        escalation_reason: str | None = None,
+    ) -> None:
+        """Grava escaladas do CLI no Flywheel (sem vazar notas pessoais nem arquivos longos)."""
+        if self.flywheel_logger is None:
+            return
+        uses_private = False
+        if private_docs:
+            for ev in events:
+                if ev.tool_name == "search_notes" and any(
+                    f"[{doc}]" in ev.output for doc in private_docs
+                ):
+                    uses_private = True
+                    break
+        # Quando houve ferramentas de workspace, guarda só o resumo curto (evita colar código
+        # gigante no JSONL; para o escalar-v1 o que importa é o prompt -> <escalar>).
+        stored_response = answer[:400] if events else answer
+        self.flywheel_logger.log_record(
+            prompt=question,
+            response=stored_response,
+            source="teacher",
+            rating=1,
+            private=uses_private,
+            rejected=rejected,
+            provider=self.gemini.name,
+            provider_label=self.gemini.label,
+            escalated=escalated,
+            escalation_reason=escalation_reason,
+        )
+
     def ask(
         self,
         question: str,
@@ -374,15 +412,17 @@ class HybridCodingCLI:
             answer, events = self.coding_agent.run_turn(
                 question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
             )
-            if self.flywheel_logger is not None and not events:
-                self.flywheel_logger.log_record(
-                    prompt=question,
-                    response=answer,
-                    source="teacher",
-                    rating=1,
-                    provider=self.gemini.name,
-                    provider_label=self.gemini.label,
-                )
+            reason = (
+                "tarefa de código/workspace" if (events or is_workspace_task(question)) else None
+            )
+            self._log_gemini_turn(
+                question=question,
+                answer=answer,
+                events=events,
+                private_docs=private_docs,
+                escalated=False,
+                escalation_reason=reason,
+            )
             return CodingTurnResult(
                 question=question,
                 answer=answer,
@@ -418,18 +458,15 @@ class HybridCodingCLI:
                     answer, events = self.coding_agent.run_turn(
                         question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
                     )
-                    if self.flywheel_logger is not None and not events:
-                        self.flywheel_logger.log_record(
-                            prompt=question,
-                            response=answer,
-                            source="teacher",
-                            rating=1,
-                            rejected=local_res.final_answer,
-                            provider=self.gemini.name,
-                            provider_label=self.gemini.label,
-                            escalated=True,
-                            escalation_reason=abstain_reason,
-                        )
+                    self._log_gemini_turn(
+                        question=question,
+                        answer=answer,
+                        events=events,
+                        private_docs=private_docs,
+                        rejected=local_res.final_answer,
+                        escalated=True,
+                        escalation_reason=abstain_reason,
+                    )
                     return CodingTurnResult(
                         question=question,
                         answer=answer,
@@ -443,30 +480,28 @@ class HybridCodingCLI:
 
         reason = (
             "tarefa de código/workspace"
-            if workspace_task
+            if (workspace_task)
             else "fora da base local (sem cobertura nas notas)"
         )
         answer, events = self.coding_agent.run_turn(
             question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
         )
-        if self.flywheel_logger is not None and not events:
-            self.flywheel_logger.log_record(
-                prompt=question,
-                response=answer,
-                source="teacher",
-                rating=1,
-                provider=self.gemini.name,
-                provider_label=self.gemini.label,
-                escalated=True,
-                escalation_reason=reason,
-            )
+        effective_reason = "tarefa de código/workspace" if events else reason
+        self._log_gemini_turn(
+            question=question,
+            answer=answer,
+            events=events,
+            private_docs=private_docs,
+            escalated=True,
+            escalation_reason=effective_reason,
+        )
         return CodingTurnResult(
             question=question,
             answer=answer,
             provider=self.gemini.name,
             provider_label=self.gemini.label,
             escalated=True,
-            escalation_reason=reason,
+            escalation_reason=effective_reason,
             tool_events=events,
             elapsed_sec=time.perf_counter() - t0,
         )

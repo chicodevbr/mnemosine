@@ -35,6 +35,7 @@ from pathlib import Path
 from mnemosine.agents import (
     VALID_MODES,
     CodingToolEvent,
+    CodingTurnResult,
     FlywheelLogger,
     GeminiAPIProvider,
     HybridCodingCLI,
@@ -259,12 +260,26 @@ def print_tool_event(event: CodingToolEvent) -> None:
     print(_c(f"  🛠️  {event.tool_name}({short_args}) [{status}] -> {first_line}", "2"))
 
 
+def resolve_flywheel_path(flywheel_arg: Path | None) -> Path | None:
+    """Resolve JSONL do Flywheel: argumento > env MNEMOSINE_FLYWHEEL_LOG > pasta de dados."""
+    if flywheel_arg is not None:
+        return flywheel_arg.expanduser()
+    env_fw = os.environ.get("MNEMOSINE_FLYWHEEL_LOG")
+    if env_fw is not None:
+        cleaned = env_fw.strip()
+        if not cleaned or cleaned.lower() in {"0", "off", "false", "none"}:
+            return None
+        return Path(cleaned).expanduser()
+    return default_data_dir() / "flywheel" / "escalations.jsonl"
+
+
 def print_config_report(
     loaded_configs: list[Path],
     workspace: Path,
     ckpt_path: Path,
     tok_path: Path,
     notes_dir: Path,
+    flywheel_path: Path | None = None,
 ) -> None:
     """Diagnóstico para quando o CLI roda fora do repositório e algo não é encontrado."""
 
@@ -282,6 +297,7 @@ def print_config_report(
     print(f"  checkpoint      : {ckpt_path} [{_estado(ckpt_path)}]")
     print(f"  tokenizador     : {tok_path} [{_estado(tok_path)}]")
     print(f"  notas           : {notes_dir} [{_estado(notes_dir)}]")
+    print(f"  flywheel        : {flywheel_path or 'desativado'}")
     print(f"  GEMINI_API_KEY  : {'definida' if os.environ.get('GEMINI_API_KEY') else 'ausente'}")
 
 
@@ -391,9 +407,17 @@ def main(argv: list[str] | None = None) -> None:
         args.checkpoint, args.tokenizer, args.notes_dir
     )
     notes_dir: Path | None = candidate_notes if candidate_notes.is_dir() else None
+    flywheel_path = resolve_flywheel_path(args.flywheel_log)
 
     if args.mostrar_config:
-        print_config_report(loaded_configs, args.workspace, ckpt_path, tok_path, candidate_notes)
+        print_config_report(
+            loaded_configs,
+            args.workspace,
+            ckpt_path,
+            tok_path,
+            candidate_notes,
+            flywheel_path=flywheel_path,
+        )
         return
 
     user_notes = load_notes_dir(notes_dir)
@@ -405,11 +429,6 @@ def main(argv: list[str] | None = None) -> None:
         hits = retriever.search(query, top_k=2)
         return [(chunk.source, chunk.text) for chunk, score in hits if score >= 0.5]
 
-    flywheel_path = args.flywheel_log
-    if flywheel_path is None:
-        env_fw = os.environ.get("MNEMOSINE_FLYWHEEL_LOG", "").strip()
-        if env_fw:
-            flywheel_path = Path(env_fw)
     flywheel_logger = FlywheelLogger(flywheel_path) if flywheel_path is not None else None
 
     def load_local_mnemosine() -> MnemosineLocalProvider | None:
@@ -453,6 +472,7 @@ def main(argv: list[str] | None = None) -> None:
     auto_approve = [bool(args.yes)]
     confirm_fn = make_confirm_prompt(auto_approve)
     active_mode = args.mode
+    last_turn: list[CodingTurnResult | None] = [None]
 
     def run_once(question: str) -> None:
         try:
@@ -467,6 +487,7 @@ def main(argv: list[str] | None = None) -> None:
             print(_c(f"\n⚠️ Erro ({active_mode}): {exc}\n", "1;31"))
             return
 
+        last_turn[0] = res
         print()
         print(res.answer)
         meta = [res.provider_label, f"{res.elapsed_sec:.1f}s"]
@@ -486,7 +507,7 @@ def main(argv: list[str] | None = None) -> None:
         print(_c(f"   {line}", "2"))
     print(
         _c(
-            "   Comandos: /auto /mnemosine /qwen /gemini /status /clear /yes /ask /help | sair\n",
+            "   Comandos: /auto /mnemosine /qwen /gemini /aprovar /status /clear /yes /ask /help\n",
             "2",
         )
     )
@@ -510,6 +531,32 @@ def main(argv: list[str] | None = None) -> None:
             if cmd in VALID_MODES:
                 active_mode = cmd
                 print(_c(f"✓ Modo alterado para: {active_mode}", "32"))
+            elif cmd in {"aprovar", "like"}:
+                if flywheel_logger is None:
+                    print(_c("⚠ Flywheel desativado.", "33"))
+                elif last_turn[0] is None:
+                    print(_c("⚠ Nenhuma resposta ainda para aprovar.", "33"))
+                else:
+                    turn = last_turn[0]
+                    uses_priv = any(
+                        ev.tool_name == "search_notes"
+                        and any(f"[{doc}]" in ev.output for doc in private_names)
+                        for ev in turn.tool_events
+                    )
+                    flywheel_logger.log_record(
+                        prompt=turn.question,
+                        response=turn.answer[:400] if turn.tool_events else turn.answer,
+                        source="teacher" if turn.provider in {"gemini", "qwen"} else "user",
+                        rating=1,
+                        verified=True,
+                        private=uses_priv,
+                        provider=turn.provider,
+                        provider_label=turn.provider_label,
+                        escalated=turn.escalated,
+                        escalation_reason=turn.escalation_reason,
+                    )
+                    tag = " (privado)" if uses_priv else ""
+                    print(_c(f"✓ Última resposta confirmada no flywheel{tag}!", "32"))
             elif cmd == "status":
                 for line in cli.status_lines():
                     print(f"  {line}")
@@ -534,6 +581,7 @@ def main(argv: list[str] | None = None) -> None:
                     "  /mnemosine  Força Mnemosine 332M local\n"
                     "  /qwen       Força Qwen local offline\n"
                     "  /gemini     Força Gemini Coding Agent (arquivos, diff, terminal)\n"
+                    "  /aprovar    Confirma a última resposta (verified=true) no flywheel\n"
                     "  /status     Mostra motores, workspace e contador do flywheel\n"
                     "  /clear      Limpa memória da sessão de código\n"
                     "  /yes | /ask Liga/desliga confirmação automática de edições\n"

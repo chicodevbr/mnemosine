@@ -130,7 +130,9 @@ def records_to_trajectories(
             stats.contas.append(pergunta)
             continue
         if provider in TEACHER_PROVIDERS and row.get("source") != "correction":
-            if should_pre_escalate(pergunta):
+            reason_txt = str(row.get("escalation_reason") or "").lower()
+            is_code_escalation = "código" in reason_txt or "workspace" in reason_txt
+            if should_pre_escalate(pergunta) or is_code_escalation:
                 direto_escalar.append(pergunta)
             else:
                 busca_escalar.append((pergunta, search_query_from_question(pergunta)))

@@ -333,3 +333,66 @@ def test_cli_load_env_file_last_line_wins_and_respects_shell(
     mod.load_env_file(env_file)
     assert os.environ["GEMINI_API_KEY"] == "CHAVE_REAL"
     assert os.environ["GEMINI_MODEL"] == "ja-no-shell"
+
+
+def test_cli_logs_workspace_escalations_into_flywheel_as_complex_task(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mnemosine.agents import (
+        CodingToolEvent,
+        ToolRegistry,
+        make_bm25_search_tool,
+        make_calc_tool,
+    )
+    from mnemosine.agents.flywheel import records_to_trajectories
+    from mnemosine.rag import BM25Retriever
+
+    box = WorkspaceToolbox(tmp_path)
+    fw_path = tmp_path / "flywheel" / "escalations.jsonl"
+    fw = FlywheelLogger(fw_path)
+    cli = HybridCodingCLI(
+        toolbox=box,
+        gemini_provider=GeminiAPIProvider(api_key="K", model_name="gemini-3.5-flash-lite"),
+        flywheel_logger=fw,
+    )
+
+    # 1) Turno com ferramentas de arquivo (ex.: edição de CSS) -> vira <escalar>tarefa complexa
+    monkeypatch.setattr(
+        cli.coding_agent,
+        "run_turn",
+        lambda q, **_kw: (
+            "Atualizei o contraste em css/cyberpunk.css.",
+            [CodingToolEvent("edit_file", {"path": "css/cyberpunk.css"}, "OK", True)],
+        ),
+    )
+    res_code = cli.ask("Melhore o contraste do arquivo css/cyberpunk.css", mode="auto")
+    assert res_code.provider == "gemini"
+    assert res_code.escalated is True
+
+    # 2) Turno que consultou nota pessoal via search_notes -> marcado private=True e bloqueado
+    monkeypatch.setattr(
+        cli.coding_agent,
+        "run_turn",
+        lambda q, **_kw: (
+            "Sua senha do wifi está na nota.",
+            [CodingToolEvent("search_notes", {"query": "wifi"}, "[pessoal.txt]\nsegredo", True)],
+        ),
+    )
+    cli.ask("Veja minha nota pessoal", mode="gemini", private_docs={"pessoal.txt"})
+
+    rows = [json.loads(line) for line in fw_path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2
+    assert rows[0]["private"] is False
+    assert rows[0]["escalation_reason"] == "tarefa de código/workspace"
+    assert rows[1]["private"] is True
+
+    # Ponta a ponta com `records_to_trajectories` (flywheel_cycle): gera <escalar>tarefa complexa
+    retriever = BM25Retriever.from_texts([("brasil.txt", "Capital do Brasil é Brasília.")])
+    registry = ToolRegistry([make_calc_tool(), make_bm25_search_tool(retriever, top_k=1)])
+    trajs, stats = records_to_trajectories(rows, registry=registry, accept_rating=True)
+    assert stats.privados == 1
+    assert stats.escalada == 1
+    assert len(trajs) == 1
+    full_text = "".join(seg for seg, _ in trajs[0].segments)
+    assert "<escalar>tarefa complexa</escalar>" in full_text
