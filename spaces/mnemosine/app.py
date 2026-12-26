@@ -52,14 +52,20 @@ FLYWHEEL_LOG_PATH = Path(_FLYWHEEL_ENV) if _FLYWHEEL_ENV else None
 _UNSAFE_FILENAME_RE = re.compile(r"[^\w.\-]+", flags=re.UNICODE)
 
 
-def paid_apis_allowed(auth_value: str | None, override: str | None) -> bool:
-    """APIs pagas (Gemini, Groq, DeepSeek, Grok, OpenAI) só com senha na interface.
+def paid_apis_allowed(
+    auth_value: str | None,
+    override: str | None,
+    host: str | None = None,
+) -> bool:
+    """APIs externas (Gemini, Groq, DeepSeek, Grok, OpenAI) só em loopback ou com senha.
 
-    Sem `MNEMOSINE_AUTH`, qualquer pessoa com o link usaria as chaves dos secrets
-    e gastaria a sua cota. `MNEMOSINE_ALLOW_PUBLIC_APIS=1` libera mesmo assim
-    (por exemplo, num Space privado do Hugging Face, que já exige login).
+    Sem `MNEMOSINE_AUTH` em `0.0.0.0` (ex.: Hugging Face Space público), qualquer pessoa
+    com o link gastaria a sua cota. Em `127.0.0.1`/`localhost` (ex.: Mac mini local via
+    `iniciar.sh`), a interface só aceita conexões da própria máquina.
     """
     if (override or "").strip() == "1":
+        return True
+    if (host or "").strip().lower() in {"127.0.0.1", "localhost", "::1"}:
         return True
     return parse_auth(auth_value) is not None
 
@@ -512,7 +518,9 @@ def create_demo() -> Any:
 
     flywheel_logger = FlywheelLogger(FLYWHEEL_LOG_PATH) if FLYWHEEL_LOG_PATH is not None else None
     if paid_apis_allowed(
-        os.environ.get("MNEMOSINE_AUTH"), os.environ.get("MNEMOSINE_ALLOW_PUBLIC_APIS")
+        os.environ.get("MNEMOSINE_AUTH"),
+        os.environ.get("MNEMOSINE_ALLOW_PUBLIC_APIS"),
+        os.environ.get("MNEMOSINE_HOST"),
     ):
         gemini_provider = GeminiAPIProvider()
         extra_providers = build_openai_compat_providers()

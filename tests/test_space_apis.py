@@ -26,3 +26,8 @@ def test_paid_apis_need_password_or_explicit_override() -> None:
     assert app.paid_apis_allowed("chico:senha-forte", None) is True
     assert app.paid_apis_allowed(None, "1") is True
     assert app.paid_apis_allowed(None, "0") is False
+    # Loopback local (Mac mini via iniciar.sh em 127.0.0.1) libera sem precisar de senha;
+    # 0.0.0.0 continua exigindo MNEMOSINE_AUTH ou override.
+    assert app.paid_apis_allowed(None, None, host="127.0.0.1") is True
+    assert app.paid_apis_allowed(None, None, host="localhost") is True
+    assert app.paid_apis_allowed(None, None, host="0.0.0.0") is False
