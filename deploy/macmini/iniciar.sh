@@ -18,6 +18,7 @@ fi
 export MNEMOSINE_CKPT="${MNEMOSINE_CKPT:-$REPO_DIR/runs/332m/tool_agent_int8.pt}"
 export MNEMOSINE_TOKENIZER="${MNEMOSINE_TOKENIZER:-$REPO_DIR/runs/332m/tokenizer.json}"
 export MNEMOSINE_NOTES_DIR="${MNEMOSINE_NOTES_DIR:-$REPO_DIR/runs/332m/notas}"
+export MNEMOSINE_FLYWHEEL_LOG="${MNEMOSINE_FLYWHEEL_LOG:-$REPO_DIR/runs/332m/flywheel/escalations.jsonl}"
 # Só aceita conexões da própria máquina; o acesso de fora passa pelo `tailscale serve`.
 export MNEMOSINE_HOST="${MNEMOSINE_HOST:-127.0.0.1}"
 GRADIO_SPEC="${GRADIO_SPEC:-gradio>=5,<6}"

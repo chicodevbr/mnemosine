@@ -126,7 +126,12 @@ A interface web e o `scripts/agent_chat.py` agora vêm com **roteamento híbrido
    *(Para trocar para um Qwen menor/mais rápido no i5, adicione `MNEMOSINE_QWEN_MODEL=Qwen/Qwen2.5-0.5B-Instruct` no `mnemosine.env`.)*
 3. **Testar no terminal com troca rápida de motor (`/auto`, `/mnemosine`, `/qwen`, `/gemini`):**
    ```bash
-   uv run python scripts/agent_chat.py --checkpoint runs/332m/tool_agent_int8.pt --tokenizer runs/332m/tokenizer.json --cpu-backend fp32 --mode auto --show-trace
+   uv run python scripts/agent_chat.py --checkpoint runs/332m/tool_agent_int8.pt --tokenizer runs/332m/tokenizer.json --cpu-backend fp32 --mode auto --flywheel-log runs/332m/flywheel/escalations.jsonl --show-trace
+   ```
+4. **Coleta automática para o Mnemosine aprender (*Data Flywheel*):**
+   Ao rodar `./deploy/macmini/iniciar.sh`, toda escalada para **Gemini** ou **Qwen** já é gravada em `runs/332m/flywheel/escalations.jsonl` (com `private=true` automático se usou alguma nota pessoal sua, para não vazar dados privados para o treino). Quando juntar exemplos suficientes, transforme em dataset de SFT/LoRA com:
+   ```bash
+   uv run python scripts/curate_feedback.py --feedback runs/332m/flywheel/escalations.jsonl --output runs/332m/flywheel/flywheel_sft.jsonl
    ```
 
 ---

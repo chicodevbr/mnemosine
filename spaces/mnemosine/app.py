@@ -17,10 +17,12 @@ from typing import Any
 
 from mnemosine.agents import (
     AgentStep,
+    FlywheelLogger,
     GeminiAPIProvider,
     HybridRouter,
     MnemosineLocalProvider,
     QwenLocalProvider,
+    RouteResult,
     ToolAgent,
     ToolRegistry,
     make_bm25_search_tool,
@@ -39,6 +41,10 @@ TOKENIZER_PATH = Path(os.environ.get("MNEMOSINE_TOKENIZER", str(APP_DIR / "token
 # Sem a variável, as notas ficam só na memória (comportamento do Hugging Face Spaces).
 _NOTES_ENV = os.environ.get("MNEMOSINE_NOTES_DIR", "").strip()
 NOTES_DIR = Path(_NOTES_ENV) if _NOTES_ENV else None
+
+# Arquivo JSONL do Data Flywheel (escaladas Gemini/Qwen gravadas para futuro retreino).
+_FLYWHEEL_ENV = os.environ.get("MNEMOSINE_FLYWHEEL_LOG", "").strip()
+FLYWHEEL_LOG_PATH = Path(_FLYWHEEL_ENV) if _FLYWHEEL_ENV else None
 
 _UNSAFE_FILENAME_RE = re.compile(r"[^\w.\-]+", flags=re.UNICODE)
 
@@ -482,6 +488,7 @@ def create_demo() -> Any:
         hits = active_retriever[0].search(question, top_k=2)
         return [(chunk.source, chunk.text) for chunk, score in hits if score >= 0.5]
 
+    flywheel_logger = FlywheelLogger(FLYWHEEL_LOG_PATH) if FLYWHEEL_LOG_PATH is not None else None
     router = HybridRouter(
         mnemosine=MnemosineLocalProvider(
             agent=agent, max_steps=3, max_tokens_per_step=90, temperature=0.0
@@ -489,7 +496,18 @@ def create_demo() -> Any:
         qwen=QwenLocalProvider(),
         gemini=GeminiAPIProvider(),
         retriever_fn=_retrieve_snippets,
+        flywheel_logger=flywheel_logger,
     )
+    last_result: list[RouteResult | None] = [None]
+
+    def _flywheel_markdown() -> str:
+        if flywheel_logger is None:
+            return "**Flywheel:** desativado (defina `MNEMOSINE_FLYWHEEL_LOG` para coletar)."
+        total, approved = flywheel_logger.count_records()
+        return (
+            f"**Flywheel ativo:** `{approved}` exemplo(s) aprovado(s) "
+            f"(`{total}` registro(s) em `{flywheel_logger.path.name}`)"
+        )
 
     def _rebuild_registry() -> None:
         docs = list(INITIAL_KB_DOCS) + custom_docs
@@ -511,13 +529,21 @@ def create_demo() -> Any:
         history: list[dict[str, str]],
         show_trace: bool,
         mode: str = "auto",
-    ) -> tuple[str, list[dict[str, str]]]:
+        record_flywheel: bool = True,
+    ) -> tuple[str, list[dict[str, str]], str]:
         question = (user_text or "").strip()
         if not question:
-            return "", history
+            return "", history, _flywheel_markdown()
         updated = list(history) + [{"role": "user", "content": question}]
         try:
-            res = router.route(question, mode=mode)
+            private_names = {n for n, _ in custom_docs}
+            res = router.route(
+                question,
+                mode=mode,
+                log_flywheel=record_flywheel,
+                private_docs=private_names,
+            )
+            last_result[0] = res
             reply_html = format_agent_reply(
                 answer=res.answer,
                 full_trace=res.full_trace,
@@ -537,7 +563,19 @@ def create_demo() -> Any:
                 f":<br>{html.escape(str(exc))}</div>"
             )
         updated.append({"role": "assistant", "content": reply_html})
-        return "", updated
+        return "", updated, _flywheel_markdown()
+
+    def approve_last_reply() -> tuple[str, str]:
+        if flywheel_logger is None:
+            return "⚠️ Flywheel desativado nesta instância.", _flywheel_markdown()
+        res = last_result[0]
+        if res is None:
+            return "⚠️ Nenhuma resposta ainda para salvar.", _flywheel_markdown()
+        flywheel_logger.log_route(res, rating=1, verified=True, private=False)
+        return (
+            f"✅ Última resposta ({res.provider_label}) marcada como verificada no flywheel!",
+            _flywheel_markdown(),
+        )
 
     def add_memory_note(title: str, content: str) -> tuple[str, str, str, str]:
         clean_content = (content or "").strip()
@@ -635,11 +673,27 @@ def create_demo() -> Any:
             send_btn = gr.Button("Enviar ➤", elem_id="mn-send-btn", scale=2)
             clear_btn = gr.Button("🗑️", elem_id="mn-clear-btn", scale=0)
 
-        with gr.Accordion("⚙️ Opções & Memória BM25 instantânea (0 GPU)", open=False):
+        with gr.Accordion("⚙️ Opções, Flywheel & Memória BM25 (0 GPU)", open=False):
             show_trace = gr.Checkbox(
                 value=True,
                 label="Mostrar cartão expansível de ferramentas (<tool> / <obs>)",
             )
+            record_flywheel = gr.Checkbox(
+                value=flywheel_logger is not None,
+                interactive=flywheel_logger is not None,
+                label=(
+                    "Coletar escaladas Gemini/Qwen no flywheel (notas pessoais ficam marcadas "
+                    "como privadas e não entram no treino)"
+                ),
+            )
+            flywheel_status = gr.Markdown(_flywheel_markdown())
+            with gr.Row():
+                approve_btn = gr.Button(
+                    "👍 Salvar última resposta como verificada no flywheel",
+                    variant="secondary",
+                    size="sm",
+                )
+            approve_status = gr.Markdown("")
             docs_list = gr.Markdown(_docs_markdown())
             with gr.Row():
                 note_title = gr.Textbox(
@@ -656,22 +710,28 @@ def create_demo() -> Any:
 
         send_btn.click(
             send_message,
-            inputs=[msg_box, chatbot, show_trace, mode_selector],
-            outputs=[msg_box, chatbot],
+            inputs=[msg_box, chatbot, show_trace, mode_selector, record_flywheel],
+            outputs=[msg_box, chatbot, flywheel_status],
         )
         msg_box.submit(
             send_message,
-            inputs=[msg_box, chatbot, show_trace, mode_selector],
-            outputs=[msg_box, chatbot],
+            inputs=[msg_box, chatbot, show_trace, mode_selector, record_flywheel],
+            outputs=[msg_box, chatbot, flywheel_status],
         )
         clear_btn.click(lambda: welcome, outputs=[chatbot])
 
         for btn, prompt_text in chip_buttons:
             btn.click(
-                lambda hist, st, md, q=prompt_text: send_message(q, hist, st, md),
-                inputs=[chatbot, show_trace, mode_selector],
-                outputs=[msg_box, chatbot],
+                lambda hist, st, md, rf, q=prompt_text: send_message(q, hist, st, md, rf),
+                inputs=[chatbot, show_trace, mode_selector, record_flywheel],
+                outputs=[msg_box, chatbot, flywheel_status],
             )
+
+        approve_btn.click(
+            approve_last_reply,
+            inputs=[],
+            outputs=[approve_status, flywheel_status],
+        )
 
         add_btn.click(
             add_memory_note,

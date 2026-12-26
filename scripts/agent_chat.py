@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from mnemosine.agents import (
     VALID_MODES,
+    FlywheelLogger,
     GeminiAPIProvider,
     HybridRouter,
     MnemosineLocalProvider,
@@ -141,6 +143,12 @@ def main() -> None:
     )
     parser.add_argument("--qwen-model", type=str, default=None)
     parser.add_argument("--gemini-model", type=str, default=None)
+    parser.add_argument(
+        "--flywheel-log",
+        type=Path,
+        default=None,
+        help="JSONL onde gravar escaladas Gemini/Qwen (padrão: env MNEMOSINE_FLYWHEEL_LOG).",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -164,6 +172,13 @@ def main() -> None:
         hits = retriever.search(question, top_k=max(args.top_k, 2))
         return [(chunk.source, chunk.text) for chunk, score in hits if score >= args.min_score]
 
+    flywheel_path = args.flywheel_log
+    if flywheel_path is None:
+        env_fw = os.environ.get("MNEMOSINE_FLYWHEEL_LOG", "").strip()
+        if env_fw:
+            flywheel_path = Path(env_fw)
+    flywheel_logger = FlywheelLogger(flywheel_path) if flywheel_path is not None else None
+
     router = HybridRouter(
         mnemosine=MnemosineLocalProvider(
             agent=agent,
@@ -174,6 +189,7 @@ def main() -> None:
         qwen=QwenLocalProvider(model_id=args.qwen_model),
         gemini=GeminiAPIProvider(model_name=args.gemini_model),
         retriever_fn=_retrieve_snippets,
+        flywheel_logger=flywheel_logger,
     )
 
     quant_tag = payload.get("quantization") or "fp32"
@@ -185,6 +201,12 @@ def main() -> None:
         flush=True,
     )
     print(f"Motores: {' · '.join(router.status_badges())}", flush=True)
+    if flywheel_logger is not None:
+        total, approved = flywheel_logger.count_records()
+        print(
+            f"Flywheel ativo: {flywheel_logger.path} ({approved} aprovados / {total} registros)",
+            flush=True,
+        )
 
     def handle_question(question: str, mode: str) -> None:
         try:

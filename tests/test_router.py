@@ -12,12 +12,14 @@ import pytest
 from mnemosine.agents import (
     AgentResult,
     AgentStep,
+    FlywheelLogger,
     GeminiAPIProvider,
     HybridRouter,
     QwenLocalProvider,
     mnemosine_abstained,
     should_pre_escalate,
 )
+from mnemosine.posttrain.feedback import load_feedback_examples
 
 
 class _StubMnemosine:
@@ -285,3 +287,76 @@ def test_qwen_provider_defaults_and_ui_badge_formatting() -> None:
     assert "gemini-2.5-flash (API Google)" in html_out
     assert "escalado: tarefa de código" in html_out
     assert "nota.txt" in html_out
+
+
+def test_flywheel_logger_integrates_with_posttrain_feedback_and_privacy(tmp_path: Path) -> None:
+    log_path = tmp_path / "flywheel" / "escalations.jsonl"
+    logger = FlywheelLogger(log_path)
+
+    abstain_res = AgentResult(
+        question="Explique o que é Docker em poucas linhas.",
+        final_answer="Não tenho informações suficientes sobre esse assunto.",
+        steps=[
+            AgentStep(
+                "<tool>busca(docker)</tool>",
+                "busca",
+                "docker",
+                "Nenhum documento relevante encontrado.",
+            )
+        ],
+        full_trace="",
+    )
+    mn = _StubMnemosine(abstain_res)
+    gem = _StubGemini(
+        reply="Docker empacota aplicações e dependências em contêineres isolados e portáveis."
+    )
+    qwen = _StubQwen(reply="A reunião privada está marcada para sexta às 15h.")
+
+    router = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=qwen,  # type: ignore[arg-type]
+        gemini=gem,  # type: ignore[arg-type]
+        retriever_fn=lambda q: (
+            [("reuniao_privada.txt", "Reunião sexta às 15h")] if "reunião" in q else []
+        ),
+        flywheel_logger=logger,
+    )
+
+    # 1) Escalada pública para Gemini -> entra como exemplo aprovado (`source=teacher`, `rejected`)
+    res1 = router.route(
+        "Explique o que é Docker em poucas linhas.",
+        mode="auto",
+        private_docs={"reuniao_privada.txt"},
+    )
+    assert res1.provider == "gemini"
+    assert res1.local_answer == abstain_res.final_answer
+
+    # 2) Resposta usando nota pessoal -> marcada `private=True` e BLOQUEADA no treino
+    res2 = router.route(
+        "Quando é a minha reunião?",
+        mode="qwen",
+        private_docs={"reuniao_privada.txt"},
+    )
+    assert res2.provider == "qwen"
+
+    # 3) Resposta somente do Mnemosine -> não gera linha automática de teacher
+    router.route("Quanto é 2 + 2?", mode="mnemosine")
+
+    total, approved = logger.count_records()
+    assert total == 2
+    assert approved == 1
+
+    # Compatibilidade ponta a ponta com `mnemosine.posttrain.feedback.load_feedback_examples`
+    examples, stats = load_feedback_examples(log_path)
+    assert stats == {"records": 2, "approved": 1}
+    assert len(examples) == 1
+    assert examples[0].prompt == "Explique o que é Docker em poucas linhas."
+    assert "contêineres" in examples[0].response
+
+    # Garante que `rejected` foi salvo no JSONL para futuro DPO
+    first_row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert first_row["source"] == "teacher"
+    assert first_row["rejected"] == abstain_res.final_answer
+    assert first_row["private"] is False
+    second_row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[1])
+    assert second_row["private"] is True

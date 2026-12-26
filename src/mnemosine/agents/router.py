@@ -18,11 +18,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from mnemosine.agents.loop import AgentResult, AgentStep, ToolAgent
@@ -78,6 +81,96 @@ class RouteResult:
     full_trace: str = ""
     elapsed_sec: float = 0.0
     context_docs: list[str] = field(default_factory=list)
+    local_answer: str | None = None
+
+
+class FlywheelLogger:
+    """Registra escaladas (Gemini/Qwen) em JSONL compatível com `scripts/curate_feedback.py`.
+
+    Cada linha segue o schema de `mnemosine.posttrain.feedback`:
+    `prompt`, `response` (`chosen`), `rejected` (se o Mnemosine tentou antes),
+    `source="teacher"`, `rating`, `verified`, `private` e `ts`.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._lock = threading.Lock()
+
+    def log_record(
+        self,
+        *,
+        prompt: str,
+        response: str,
+        source: str = "teacher",
+        rating: int = 1,
+        verified: bool = False,
+        private: bool = False,
+        rejected: str | None = None,
+        provider: str = "",
+        provider_label: str = "",
+        escalated: bool = False,
+        escalation_reason: str | None = None,
+    ) -> dict[str, Any]:
+        clean_prompt = (prompt or "").strip()
+        clean_response = (response or "").strip()
+        record: dict[str, Any] = {
+            "prompt": clean_prompt,
+            "response": clean_response,
+            "chosen": clean_response,
+            "source": source,
+            "rating": rating,
+            "verified": verified,
+            "private": private,
+            "provider": provider,
+            "provider_label": provider_label,
+            "escalated": escalated,
+            "escalation_reason": escalation_reason,
+            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        if rejected:
+            record["rejected"] = rejected.strip()
+
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return record
+
+    def log_route(
+        self,
+        result: RouteResult,
+        *,
+        private: bool = False,
+        rating: int = 1,
+        verified: bool = False,
+        source: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Grava um `RouteResult` no JSONL (por padrão quando respondido por teacher)."""
+        chosen_source = source or ("teacher" if result.provider in {"gemini", "qwen"} else "user")
+        if not result.question.strip() or not result.answer.strip():
+            return None
+        return self.log_record(
+            prompt=result.question,
+            response=result.answer,
+            source=chosen_source,
+            rating=rating,
+            verified=verified,
+            private=private,
+            rejected=result.local_answer,
+            provider=result.provider,
+            provider_label=result.provider_label,
+            escalated=result.escalated,
+            escalation_reason=result.escalation_reason,
+        )
+
+    def count_records(self) -> tuple[int, int]:
+        """Retorna `(total_linhas, aprovados_para_sft)` no arquivo atual."""
+        if not self.path.is_file():
+            return 0, 0
+        from mnemosine.posttrain.feedback import load_feedback_examples
+
+        _, stats = load_feedback_examples(self.path)
+        return int(stats["records"]), int(stats["approved"])
 
 
 def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None:
@@ -342,11 +435,13 @@ class HybridRouter:
         qwen: QwenLocalProvider | None = None,
         gemini: GeminiAPIProvider | None = None,
         retriever_fn: Callable[[str], list[tuple[str, str]]] | None = None,
+        flywheel_logger: FlywheelLogger | None = None,
     ) -> None:
         self.mnemosine = mnemosine
         self.qwen = qwen
         self.gemini = gemini
         self.retriever_fn = retriever_fn
+        self.flywheel_logger = flywheel_logger
 
     def _retrieve_context(
         self, question: str, include_local_notes: bool
@@ -370,11 +465,29 @@ class HybridRouter:
             badges.append("Gemini (sem chave)")
         return badges
 
+    def _maybe_log_teacher(
+        self,
+        result: RouteResult,
+        *,
+        log_flywheel: bool,
+        private_docs: set[str] | None = None,
+    ) -> None:
+        if not log_flywheel or self.flywheel_logger is None:
+            return
+        if result.provider not in {"gemini", "qwen"}:
+            return
+        uses_private_note = bool(
+            private_docs and any(doc in private_docs for doc in result.context_docs)
+        )
+        self.flywheel_logger.log_route(result, private=uses_private_note)
+
     def route(
         self,
         question: str,
         mode: str = "auto",
         include_local_notes: bool = True,
+        log_flywheel: bool = True,
+        private_docs: set[str] | None = None,
     ) -> RouteResult:
         """Processa `question` no modo escolhido (`auto`, `mnemosine`, `qwen` ou `gemini`)."""
         if mode not in VALID_MODES:
@@ -399,7 +512,7 @@ class HybridRouter:
                 raise RuntimeError("Provedor Qwen local não está habilitado.")
             ctx = self._retrieve_context(question, include_local_notes)
             answer = self.qwen.ask(question, context_snippets=ctx)
-            return RouteResult(
+            out = RouteResult(
                 question=question,
                 answer=answer,
                 provider=self.qwen.name,
@@ -407,6 +520,8 @@ class HybridRouter:
                 elapsed_sec=time.perf_counter() - t0,
                 context_docs=[src for src, _ in ctx],
             )
+            self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
+            return out
 
         if mode == "gemini":
             if self.gemini is None or not self.gemini.is_configured:
@@ -416,7 +531,7 @@ class HybridRouter:
                 )
             ctx = self._retrieve_context(question, include_local_notes)
             answer = self.gemini.ask(question, context_snippets=ctx)
-            return RouteResult(
+            out = RouteResult(
                 question=question,
                 answer=answer,
                 provider=self.gemini.name,
@@ -424,6 +539,8 @@ class HybridRouter:
                 elapsed_sec=time.perf_counter() - t0,
                 context_docs=[src for src, _ in ctx],
             )
+            self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
+            return out
 
         # Modo "auto": Mnemosine 332M primeiro -> escala para Gemini se necessário
         gemini_ready = self.gemini is not None and self.gemini.is_configured
@@ -431,7 +548,7 @@ class HybridRouter:
         if pre_reason is not None and gemini_ready and self.gemini is not None:
             ctx = self._retrieve_context(question, include_local_notes)
             answer = self.gemini.ask(question, context_snippets=ctx)
-            return RouteResult(
+            out = RouteResult(
                 question=question,
                 answer=answer,
                 provider=self.gemini.name,
@@ -441,13 +558,15 @@ class HybridRouter:
                 elapsed_sec=time.perf_counter() - t0,
                 context_docs=[src for src, _ in ctx],
             )
+            self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
+            return out
 
         local_res = self.mnemosine.ask(question)
         abstain_reason = mnemosine_abstained(local_res)
         if abstain_reason is not None and gemini_ready and self.gemini is not None:
             ctx = self._retrieve_context(question, include_local_notes)
             answer = self.gemini.ask(question, context_snippets=ctx)
-            return RouteResult(
+            out = RouteResult(
                 question=question,
                 answer=answer,
                 provider=self.gemini.name,
@@ -458,7 +577,10 @@ class HybridRouter:
                 full_trace=local_res.full_trace,
                 elapsed_sec=time.perf_counter() - t0,
                 context_docs=[src for src, _ in ctx],
+                local_answer=local_res.final_answer,
             )
+            self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
+            return out
 
         hint: str | None = None
         if abstain_reason is not None and not gemini_ready:
