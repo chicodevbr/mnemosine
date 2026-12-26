@@ -10,8 +10,10 @@ modelo gasta 100% da capacidade aprendendo a:
 
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import dataclass
+from pathlib import Path
 
 from mnemosine.agents.tools import ToolRegistry, safe_calc, sanitize_user_question
 from mnemosine.posttrain.sft import IGNORE_INDEX, format_chat_prompt
@@ -365,6 +367,51 @@ def generate_escalation_tool_trajectories(
                 expected_answer=f"<escalar>{ESCALATION_COMPLEX_TASK}</escalar>",
                 segments=segments,
                 kind="escalation",
+            )
+        )
+    return trajectories
+
+
+def save_trajectories_jsonl(
+    trajectories: list[ToolTrajectory],
+    path: str | Path,
+    protocol: str,
+) -> None:
+    """Grava trajetórias com o protocolo do prompt, para o treino conferir antes de usar."""
+    _check_protocol(protocol)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as fh:
+        for traj in trajectories:
+            row = {
+                "protocol": protocol,
+                "kind": traj.kind,
+                "question": traj.question,
+                "expected_answer": traj.expected_answer,
+                "segments": [[text, bool(loss)] for text, loss in traj.segments],
+            }
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def load_trajectories_jsonl(path: str | Path, protocol: str) -> list[ToolTrajectory]:
+    """Lê trajetórias e recusa as gravadas com outro protocolo (prompt diferente do treino)."""
+    _check_protocol(protocol)
+    trajectories: list[ToolTrajectory] = []
+    for n_linha, linha in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not linha.strip():
+            continue
+        row = json.loads(linha)
+        if row.get("protocol") != protocol:
+            raise ValueError(
+                f"{path}:{n_linha}: trajetória do protocolo {row.get('protocol')!r}, "
+                f"mas o treino usa {protocol!r}."
+            )
+        trajectories.append(
+            ToolTrajectory(
+                question=str(row["question"]),
+                expected_answer=str(row["expected_answer"]),
+                segments=[(str(t), bool(loss)) for t, loss in row["segments"]],
+                kind=str(row.get("kind", "flywheel")),
             )
         )
     return trajectories

@@ -285,6 +285,25 @@ def filter_grounded_snippets(
     ]
 
 
+def uses_private_docs(result: RouteResult, private_docs: set[str] | None) -> bool:
+    """A resposta usou alguma nota pessoal? Olha as notas anexadas e as buscas do agente.
+
+    Respostas locais do Mnemosine não preenchem `context_docs`: a nota aparece só na
+    observação da `busca` (`[gato.txt] ...`). Sem olhar ali, aprovar uma resposta baseada
+    em nota pessoal a mandaria para o treino.
+    """
+    if not private_docs:
+        return False
+    if any(doc in private_docs for doc in result.context_docs):
+        return True
+    for step in result.steps:
+        if step.tool_name == "busca" and any(
+            f"[{doc}]" in step.observation for doc in private_docs
+        ):
+            return True
+    return False
+
+
 def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None:
     """Retorna o motivo se o pedido deve ir direto ao modelo maior (ou `None` para local)."""
     text = (question or "").strip()
@@ -666,9 +685,7 @@ class HybridRouter:
             return
         if result.provider not in {"gemini", "qwen"}:
             return
-        uses_private_note = bool(
-            private_docs and any(doc in private_docs for doc in result.context_docs)
-        )
+        uses_private_note = uses_private_docs(result, private_docs)
         # Gemini entra aprovado (professor forte); Qwen local fica pendente (rating=0) até
         # aprovação manual pelo botão 👍, evitando poluir o SFT com erros de modelos 0.5B/1.5B.
         auto_rating = 1 if result.provider == "gemini" else 0

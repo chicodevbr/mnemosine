@@ -19,6 +19,8 @@ from mnemosine.agents.dataset import (
     generate_escalation_tool_trajectories,
     generate_math_tool_trajectories,
     generate_search_tool_trajectories,
+    load_trajectories_jsonl,
+    save_trajectories_jsonl,
 )
 from mnemosine.agents.loop import (
     AgentResult,
@@ -39,6 +41,7 @@ from mnemosine.agents.router import (
     RouteResult,
     mnemosine_abstained,
     should_pre_escalate,
+    uses_private_docs,
 )
 from mnemosine.agents.tools import (
     Tool,
@@ -56,6 +59,7 @@ from mnemosine.agents.workspace_tools import (
 )
 
 __all__ = [
+    "uses_private_docs",
     "Tool",
     "ToolRegistry",
     "safe_calc",
@@ -70,6 +74,8 @@ __all__ = [
     "generate_search_tool_trajectories",
     "generate_abstention_tool_trajectories",
     "generate_escalation_tool_trajectories",
+    "load_trajectories_jsonl",
+    "save_trajectories_jsonl",
     "agent_protocol_from_payload",
     "extract_escalation",
     "AGENT_PROTOCOL_V0",

@@ -28,6 +28,7 @@ from mnemosine.agents import (
     agent_protocol_from_payload,
     make_bm25_search_tool,
     make_calc_tool,
+    uses_private_docs,
 )
 from mnemosine.quant import model_memory_bytes, optimize_for_cpu_inference
 from mnemosine.rag import BM25Retriever
@@ -581,7 +582,9 @@ def create_demo() -> Any:
         res = last_result[0]
         if res is None:
             return "⚠️ Nenhuma resposta ainda para salvar.", _flywheel_markdown()
-        flywheel_logger.log_route(res, rating=1, verified=True, private=False)
+        # Nota pessoal nunca vira treino: antes ia sempre com private=False
+        private = uses_private_docs(res, {n for n, _ in custom_docs})
+        flywheel_logger.log_route(res, rating=1, verified=True, private=private)
         return (
             f"✅ Última resposta ({res.provider_label}) marcada como verificada no flywheel!",
             _flywheel_markdown(),

@@ -39,6 +39,7 @@ from mnemosine.agents import (
     generate_escalation_tool_trajectories,
     generate_math_tool_trajectories,
     generate_search_tool_trajectories,
+    load_trajectories_jsonl,
     make_bm25_search_tool,
     make_calc_tool,
 )
@@ -463,6 +464,13 @@ def main() -> None:
         default=8,
         help="Repetições dos exemplos de escalada no protocolo escalar-v1.",
     )
+    parser.add_argument(
+        "--extra-trajetorias",
+        type=Path,
+        default=None,
+        help="JSONL de scripts/flywheel_cycle.py (registros aprovados do uso real).",
+    )
+    parser.add_argument("--extra-repeat", type=int, default=3)
     args = parser.parse_args()
     protocol = args.protocol
 
@@ -528,6 +536,15 @@ def main() -> None:
         print(
             f"Protocolo {protocol}: +{len(escalation_trajs) * args.escalation_repeat} "
             f"trajetórias de escalada ({len(escalation_trajs)} únicas)",
+            flush=True,
+        )
+    if args.extra_trajetorias is not None:
+        # Recusa trajetórias gravadas com outro protocolo (prompt diferente do treino)
+        extra_trajs = load_trajectories_jsonl(args.extra_trajetorias, protocol=protocol)
+        all_trajs += extra_trajs * args.extra_repeat
+        print(
+            f"Flywheel: +{len(extra_trajs) * args.extra_repeat} trajetórias aprovadas "
+            f"({len(extra_trajs)} únicas, de {args.extra_trajetorias})",
             flush=True,
         )
     random.Random(args.seed).shuffle(all_trajs)
