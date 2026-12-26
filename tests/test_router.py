@@ -322,14 +322,14 @@ def test_flywheel_logger_integrates_with_posttrain_feedback_and_privacy(tmp_path
         flywheel_logger=logger,
     )
 
-    # 1) Escalada pública para Gemini -> entra como exemplo aprovado (`source=teacher`, `rejected`)
+    # 1) Escalada direta para Gemini (fora da base local) -> entra como aprovado (`source=teacher`)
     res1 = router.route(
         "Explique o que é Docker em poucas linhas.",
         mode="auto",
         private_docs={"reuniao_privada.txt"},
     )
     assert res1.provider == "gemini"
-    assert res1.local_answer == abstain_res.final_answer
+    assert res1.escalated is True
 
     # 2) Resposta usando nota pessoal -> marcada `private=True` e BLOQUEADA no treino
     res2 = router.route(
@@ -339,24 +339,97 @@ def test_flywheel_logger_integrates_with_posttrain_feedback_and_privacy(tmp_path
     )
     assert res2.provider == "qwen"
 
-    # 3) Resposta somente do Mnemosine -> não gera linha automática de teacher
+    # 3) Escalada pós-abstenção (sem retriever_fn -> Mnemosine roda e abstém -> salva `rejected`)
+    router_post = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=qwen,  # type: ignore[arg-type]
+        gemini=gem,  # type: ignore[arg-type]
+        flywheel_logger=logger,
+    )
+    res3 = router_post.route("Explique o que é Docker em poucas linhas.", mode="auto")
+    assert res3.local_answer == abstain_res.final_answer
+
+    # 4) Resposta somente do Mnemosine -> não gera linha automática de teacher
     router.route("Quanto é 2 + 2?", mode="mnemosine")
 
     total, approved = logger.count_records()
-    assert total == 2
-    assert approved == 1
+    assert total == 3
+    assert approved == 2
 
     # Compatibilidade ponta a ponta com `mnemosine.posttrain.feedback.load_feedback_examples`
     examples, stats = load_feedback_examples(log_path)
-    assert stats == {"records": 2, "approved": 1}
-    assert len(examples) == 1
+    assert stats == {"records": 3, "approved": 2}
+    assert len(examples) == 2
     assert examples[0].prompt == "Explique o que é Docker em poucas linhas."
     assert "contêineres" in examples[0].response
 
-    # Garante que `rejected` foi salvo no JSONL para futuro DPO
-    first_row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
-    assert first_row["source"] == "teacher"
-    assert first_row["rejected"] == abstain_res.final_answer
-    assert first_row["private"] is False
-    second_row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[1])
-    assert second_row["private"] is True
+    # Garante privacidade e gravação de `rejected` para futuro DPO
+    rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["source"] == "teacher"
+    assert rows[0]["private"] is False
+    assert rows[1]["private"] is True
+    assert rows[2]["rejected"] == abstain_res.final_answer
+
+
+def test_auto_mode_escalates_partial_bm25_false_positive_like_sao_paulo() -> None:
+    """'sao paulo é capital de qual lugar?' não deve ficar presa na nota sobre Brasília."""
+    from mnemosine.agents.router import is_kb_grounded, is_math_question
+    from mnemosine.rag import BM25Retriever
+
+    docs = [
+        (
+            "brasil_geografia.txt",
+            "A capital do Brasil é Brasília, localizada no Distrito Federal, "
+            "na região Centro-Oeste.",
+        ),
+        (
+            "historia_brasil.txt",
+            "A independência do Brasil foi proclamada em 7 de setembro de 1822 por Dom Pedro I, "
+            "às margens do rio Ipiranga, em São Paulo.",
+        ),
+        (
+            "literatura_brasil.txt",
+            "Dom Casmurro é um romance escrito por Machado de Assis e publicado em 1899.",
+        ),
+    ]
+    retriever = BM25Retriever.from_texts(docs, max_chars=400, overlap=50)
+
+    def retrieve(q: str) -> list[tuple[str, str]]:
+        return [(c.source, c.text) for c, s in retriever.search(q, top_k=2) if s >= 0.5]
+
+    assert is_math_question("Um livro custa 48 reais e está com 25% de desconto. Quanto pago?")
+    assert not is_math_question("sao paulo é capital de qual lugar?")
+
+    # Cobertura verdadeira fica local
+    assert is_kb_grounded("Qual é a capital do Brasil?", retrieve("Qual é a capital do Brasil?"))
+    assert is_kb_grounded("Quem escreveu Dom Casmurro?", retrieve("Quem escreveu Dom Casmurro?"))
+    # Falso positivo parcial (só 'capital' ou só 'paulo') NÃO fica local
+    assert not is_kb_grounded(
+        "sao paulo é capital de qual lugar?",
+        retrieve("sao paulo é capital de qual lugar?"),
+    )
+    assert not is_kb_grounded(
+        "Qual é a capital da França?",
+        retrieve("Qual é a capital da França?"),
+    )
+
+    mn = _StubMnemosine(
+        AgentResult("q", "A capital do Brasil é Brasília.", [], "")
+    )
+    gem = _StubGemini(reply="São Paulo é a capital do estado de São Paulo.")
+    router = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=_StubQwen(),  # type: ignore[arg-type]
+        gemini=gem,  # type: ignore[arg-type]
+        retriever_fn=retrieve,
+    )
+
+    res_sp = router.route("sao paulo é capital de qual lugar?", mode="auto")
+    assert res_sp.provider == "gemini"
+    assert res_sp.escalated is True
+    assert len(mn.calls) == 0
+
+    res_br = router.route("Qual é a capital do Brasil?", mode="auto")
+    assert res_br.provider == "mnemosine"
+    assert res_br.escalated is False
+    assert len(mn.calls) == 1

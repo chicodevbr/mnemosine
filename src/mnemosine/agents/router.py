@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from mnemosine.agents.loop import AgentResult, AgentStep, ToolAgent
+from mnemosine.rag.bm25 import normalize_pt_tokens
 
 DEFAULT_QWEN_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -62,6 +63,24 @@ _ABSTENTION_PATTERNS = (
     re.compile(r"\bnão\s+informam\b", flags=re.IGNORECASE),
     re.compile(r"\bnenhum\s+documento\s+relevante\b", flags=re.IGNORECASE),
     re.compile(r"\bfora\s+d[ao]\s+(base|escopo)\b", flags=re.IGNORECASE),
+)
+
+# Palavras interrogativas/genéricas ignoradas ao medir se a pergunta está ancorada na base local
+_QUERY_FILLER_TERMS: frozenset[str] = frozenset(
+    {
+        "quem", "quando", "onde", "porque", "quanto", "quantos", "quantas",
+        "qual", "quais", "como", "explique", "explica", "diga", "fale", "conte",
+        "escreveu", "fica", "ficam", "esta", "estao", "lugar", "coisa", "pode",
+        "me", "meu", "minha", "meus", "minhas", "sobre", "significa", "serve",
+    }
+)
+
+_MATH_QUESTION_RE = re.compile(
+    r"(\d+\s*[\+\-\*\/×÷%]\s*\d+|"
+    r"\d+.*\b(vezes|mais|menos|dividido|desconto|dobro|triplo|metade|quanto\s+pago|"
+    r"quantos?\s+(restam|ficam|possui|tem|tera|terao|sao)|pacotes?|reais|total|soma|calcule)\b|"
+    r"\b(calcule|quanto\s+e|quanto\s+da)\b.*\d+)",
+    flags=re.IGNORECASE,
 )
 
 VALID_MODES = ("auto", "mnemosine", "qwen", "gemini")
@@ -171,6 +190,45 @@ class FlywheelLogger:
 
         _, stats = load_feedback_examples(self.path)
         return int(stats["records"]), int(stats["approved"])
+
+
+def is_math_question(question: str) -> bool:
+    """Detecta perguntas aritméticas/problemas de conta que o Mnemosine resolve via `calc`."""
+    return bool(_MATH_QUESTION_RE.search((question or "").strip()))
+
+
+def is_kb_grounded(
+    question: str,
+    context_snippets: list[tuple[str, str]],
+    private_docs: set[str] | None = None,
+) -> bool:
+    """Verifica se os termos-chave da pergunta realmente estão cobertos pela base BM25 local.
+
+    Evita falsos positivos como `"sao paulo é capital de qual lugar?"` batendo apenas na
+    palavra `"capital"` do documento sobre Brasília.
+    """
+    if not context_snippets:
+        return False
+    raw_terms = normalize_pt_tokens(question, remove_stopwords=True)
+    content_terms = [t for t in raw_terms if t not in _QUERY_FILLER_TERMS]
+    if not content_terms:
+        content_terms = raw_terms
+    if not content_terms:
+        return False
+
+    q_set = set(content_terms)
+    for source, text in context_snippets:
+        doc_terms = set(normalize_pt_tokens(text, remove_stopwords=True))
+        matched = len(q_set & doc_terms)
+        coverage = matched / len(q_set)
+        if len(q_set) == 1:
+            if matched == 1:
+                return True
+        elif private_docs and source in private_docs and matched >= 1 and coverage >= 0.5:
+            return True
+        elif matched >= 2 and coverage >= 0.5:
+            return True
+    return False
 
 
 def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None:
@@ -542,7 +600,7 @@ class HybridRouter:
             self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
             return out
 
-        # Modo "auto": Mnemosine 332M primeiro -> escala para Gemini se necessário
+        # Modo "auto": Mnemosine 332M para contas e notas ancoradas -> Gemini para o resto
         gemini_ready = self.gemini is not None and self.gemini.is_configured
         pre_reason = should_pre_escalate(question)
         if pre_reason is not None and gemini_ready and self.gemini is not None:
@@ -560,6 +618,30 @@ class HybridRouter:
             )
             self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
             return out
+
+        # Se há buscador BM25 + Gemini ativo e não é conta nem está ancorado nas notas locais,
+        # escala direto pro Gemini (evita resposta errada do 332M em falso positivo parcial do BM25)
+        if (
+            gemini_ready
+            and self.gemini is not None
+            and self.retriever_fn is not None
+            and not is_math_question(question)
+        ):
+            ctx = self._retrieve_context(question, include_local_notes)
+            if not is_kb_grounded(question, ctx, private_docs=private_docs):
+                answer = self.gemini.ask(question, context_snippets=ctx)
+                out = RouteResult(
+                    question=question,
+                    answer=answer,
+                    provider=self.gemini.name,
+                    provider_label=self.gemini.label,
+                    escalated=True,
+                    escalation_reason="fora da base local (sem cobertura nas notas)",
+                    elapsed_sec=time.perf_counter() - t0,
+                    context_docs=[src for src, _ in ctx],
+                )
+                self._maybe_log_teacher(out, log_flywheel=log_flywheel, private_docs=private_docs)
+                return out
 
         local_res = self.mnemosine.ask(question)
         abstain_reason = mnemosine_abstained(local_res)
