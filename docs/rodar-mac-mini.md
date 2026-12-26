@@ -104,6 +104,31 @@ Abra no navegador do Mac mini: **`http://localhost:7860`**
 
 > **Dica se o `gradio 5` pedir macOS mais novo no Catalina:** tente `--with "gradio==4.44.1"`.
 
+### 4c. Modo híbrido: escalar para Google Gemini (API) e Qwen2.5-1.5B (local sob demanda)
+
+A interface web e o `scripts/agent_chat.py` agora vêm com **roteamento híbrido de 3 camadas**:
+- **`⚡ Auto` (padrão na web):** tenta o **Mnemosine 332M** local primeiro (`calc` + `busca` nas suas notas). Se ele se abstiver ou o pedido for código/prompt longo, escala automaticamente para o **Google Gemini** (enviando trechos relevantes das suas notas locais!).
+- **`🧠 Mnemosine 332M`:** força 100% local no seu modelo.
+- **`🦙 Qwen 1.5B (local)`:** carrega `Qwen/Qwen2.5-1.5B-Instruct` **sob demanda** (só ocupa RAM na primeira vez que você selecionar; ~3 GB RAM, ~45s no i5 2012).
+- **`✨ Gemini (API)`:** chama a API REST do Google Gemini direto (`urllib` puro, zero SDK extra).
+
+1. **Ativar Google Gemini** (crie uma chave em https://aistudio.google.com/apikey) no seu `deploy/macmini/mnemosine.env`:
+   ```bash
+   cat >> deploy/macmini/mnemosine.env <<'EOF'
+   GEMINI_API_KEY=COLE_SUA_CHAVE_AQUI
+   GEMINI_MODEL=gemini-2.5-flash
+   EOF
+   ```
+2. **(Opcional) Habilitar Qwen local sob demanda:** instale o extra `hf` uma única vez:
+   ```bash
+   uv sync --extra hf
+   ```
+   *(Para trocar para um Qwen menor/mais rápido no i5, adicione `MNEMOSINE_QWEN_MODEL=Qwen/Qwen2.5-0.5B-Instruct` no `mnemosine.env`.)*
+3. **Testar no terminal com troca rápida de motor (`/auto`, `/mnemosine`, `/qwen`, `/gemini`):**
+   ```bash
+   uv run python scripts/agent_chat.py --checkpoint runs/332m/tool_agent_int8.pt --tokenizer runs/332m/tokenizer.json --cpu-backend fp32 --mode auto --show-trace
+   ```
+
 ---
 
 ## Passo 5 — Acessar 24/7 pelo celular (grátis e seguro)

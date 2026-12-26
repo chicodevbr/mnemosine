@@ -12,12 +12,15 @@ from __future__ import annotations
 import html
 import os
 import re
-import time
 from pathlib import Path
 from typing import Any
 
 from mnemosine.agents import (
     AgentStep,
+    GeminiAPIProvider,
+    HybridRouter,
+    MnemosineLocalProvider,
+    QwenLocalProvider,
     ToolAgent,
     ToolRegistry,
     make_bm25_search_tool,
@@ -346,6 +349,36 @@ body, .gradio-container {
   min-width: 46px !important;
 }
 
+#mn-mode-bar {
+  background: rgba(17, 24, 39, 0.72) !important;
+  border: 1px solid var(--mn-border) !important;
+  border-radius: 14px !important;
+  padding: 6px 10px !important;
+  margin-bottom: 6px !important;
+}
+
+#mn-mode-bar .wrap {
+  gap: 6px !important;
+}
+
+.mn-badge {
+  display: inline-block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.16);
+  border: 1px solid rgba(129, 140, 248, 0.3);
+  border-radius: 999px;
+  padding: 2px 8px;
+  margin-right: 6px;
+}
+
+.mn-badge-escalated {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
 footer { display: none !important; }
 """
 
@@ -381,9 +414,13 @@ def format_agent_reply(
     elapsed_sec: float,
     show_trace: bool,
     steps: list[AgentStep] | None = None,
+    provider_label: str | None = None,
+    escalated: bool = False,
+    escalation_reason: str | None = None,
+    context_docs: list[str] | None = None,
 ) -> str:
     """Formata resposta com cartão expansível moderno para mobile e desktop."""
-    safe_answer = html.escape(answer.strip() or "(sem resposta)")
+    safe_answer = html.escape(answer.strip() or "(sem resposta)").replace("\n", "<br>")
     blocks = [f'<div class="mn-answer">{safe_answer}</div>']
 
     if show_trace and (steps or full_trace):
@@ -413,7 +450,22 @@ def format_agent_reply(
             f"{''.join(inner_parts)}</details>"
         )
 
-    blocks.append(f'<div class="mn-meta">⏱️ {elapsed_sec:.1f}s · 🛠️ {num_steps} chamada(s)</div>')
+    meta_parts: list[str] = []
+    if provider_label:
+        badge_cls = "mn-badge mn-badge-escalated" if escalated else "mn-badge"
+        meta_parts.append(f'<span class="{badge_cls}">{html.escape(provider_label)}</span>')
+    if escalated and escalation_reason:
+        meta_parts.append(f"⚡ escalado: {html.escape(escalation_reason)}")
+    elif escalation_reason:
+        meta_parts.append(f"💡 {html.escape(escalation_reason)}")
+    if context_docs:
+        unique_docs = ", ".join(dict.fromkeys(context_docs))
+        meta_parts.append(f"📎 notas: {html.escape(unique_docs)}")
+    meta_parts.append(f"⏱️ {elapsed_sec:.1f}s")
+    if num_steps > 0:
+        meta_parts.append(f"🛠️ {num_steps} chamada(s)")
+
+    blocks.append(f'<div class="mn-meta">{" · ".join(meta_parts)}</div>')
     return "\n".join(blocks)
 
 
@@ -422,10 +474,27 @@ def create_demo() -> Any:
 
     agent, model_info = build_agent_runtime(MODEL_PATH, TOKENIZER_PATH)
     custom_docs: list[tuple[str, str]] = load_saved_notes(NOTES_DIR)
+    active_retriever: list[BM25Retriever] = [
+        BM25Retriever.from_texts(list(INITIAL_KB_DOCS) + custom_docs, max_chars=400, overlap=50)
+    ]
+
+    def _retrieve_snippets(question: str) -> list[tuple[str, str]]:
+        hits = active_retriever[0].search(question, top_k=2)
+        return [(chunk.source, chunk.text) for chunk, score in hits if score >= 0.5]
+
+    router = HybridRouter(
+        mnemosine=MnemosineLocalProvider(
+            agent=agent, max_steps=3, max_tokens_per_step=90, temperature=0.0
+        ),
+        qwen=QwenLocalProvider(),
+        gemini=GeminiAPIProvider(),
+        retriever_fn=_retrieve_snippets,
+    )
 
     def _rebuild_registry() -> None:
         docs = list(INITIAL_KB_DOCS) + custom_docs
         retriever = BM25Retriever.from_texts(docs, max_chars=400, overlap=50)
+        active_retriever[0] = retriever
         agent.registry = ToolRegistry(
             [make_calc_tool(), make_bm25_search_tool(retriever, top_k=1, min_score=0.5)]
         )
@@ -441,22 +510,32 @@ def create_demo() -> Any:
         user_text: str,
         history: list[dict[str, str]],
         show_trace: bool,
+        mode: str = "auto",
     ) -> tuple[str, list[dict[str, str]]]:
         question = (user_text or "").strip()
         if not question:
             return "", history
         updated = list(history) + [{"role": "user", "content": question}]
-        t0 = time.perf_counter()
-        res = agent.run(question, max_steps=3, max_tokens_per_step=90, temperature=0.0)
-        elapsed = time.perf_counter() - t0
-        reply_html = format_agent_reply(
-            answer=res.final_answer,
-            full_trace=res.full_trace,
-            num_steps=len(res.steps),
-            elapsed_sec=elapsed,
-            show_trace=show_trace,
-            steps=res.steps,
-        )
+        try:
+            res = router.route(question, mode=mode)
+            reply_html = format_agent_reply(
+                answer=res.answer,
+                full_trace=res.full_trace,
+                num_steps=len(res.steps),
+                elapsed_sec=res.elapsed_sec,
+                show_trace=show_trace,
+                steps=res.steps,
+                provider_label=res.provider_label,
+                escalated=res.escalated,
+                escalation_reason=res.escalation_reason,
+                context_docs=res.context_docs,
+            )
+        except Exception as exc:
+            safe_mode = html.escape(mode)
+            reply_html = (
+                f'<div class="mn-answer">⚠️ <b>Não foi possível usar o motor `{safe_mode}`</b>'
+                f":<br>{html.escape(str(exc))}</div>"
+            )
         updated.append({"role": "assistant", "content": reply_html})
         return "", updated
 
@@ -477,23 +556,24 @@ def create_demo() -> Any:
         secondary_hue="sky",
         neutral_hue="slate",
     )
+    status_pills = "".join(
+        f'<span class="mn-pill">{html.escape(badge)}</span>' for badge in router.status_badges()
+    )
 
     with gr.Blocks(title="Mnemosine 332M", theme=theme, css=CUSTOM_CSS) as demo:
         gr.HTML(
             f"""
             <div class="mn-hero">
               <div class="mn-hero-top">
-                <div class="mn-title">🧠 Mnemosine 332M</div>
+                <div class="mn-title">🧠 Mnemosine Híbrido</div>
                 <div class="mn-status">● Online · 24/7</div>
               </div>
               <div class="mn-sub">
-                LLM treinado do zero em português (6,66B tokens) com
-                <b>Tool Calling multi-step</b> (calculadora AST + busca BM25 + abstenção ancorada).
+                <b>Mnemosine 332M</b> treinado do zero em português (calc + BM25 + abstenção)
+                com escalada automática para <b>Google Gemini</b> e <b>Qwen local</b> sob demanda.
               </div>
               <div class="mn-pills">
-                <span class="mn-pill">332M params</span>
-                <span class="mn-pill">INT8 ~335 MB</span>
-                <span class="mn-pill">calc + busca</span>
+                {status_pills}
                 <span class="mn-pill">{html.escape(model_info)}</span>
               </div>
             </div>
@@ -504,10 +584,13 @@ def create_demo() -> Any:
             {
                 "role": "assistant",
                 "content": (
-                    '<div class="mn-answer">Olá! Sou o <b>Mnemosine 332M</b>, um LLM treinado do '
-                    "zero em português. Posso resolver contas exatas em vários passos, consultar "
-                    "minha base de documentos e avisar quando não tenho a informação.<br><br>"
-                    "Toque em uma sugestão abaixo ou digite sua pergunta!</div>"
+                    '<div class="mn-answer">Olá! Sou o <b>Mnemosine 332M</b> rodando local no seu '
+                    "servidor.<br><br>"
+                    "• No modo <b>⚡ Auto</b>, eu resolvo contas e consultas às suas notas "
+                    "localmente e escalo para o <b>Google Gemini</b> quando a tarefa precisar de "
+                    "um modelo maior.<br>"
+                    "• Você também pode selecionar <b>🧠 Mnemosine</b>, <b>🦙 Qwen 1.5B local</b> "
+                    "ou <b>✨ Gemini</b> diretamente abaixo!</div>"
                 ),
             }
         ]
@@ -526,6 +609,18 @@ def create_demo() -> Any:
                 (gr.Button(label, size="sm", elem_classes=["mn-chip-btn"]), prompt)
                 for label, prompt in QUICK_PROMPTS
             ]
+
+        mode_selector = gr.Radio(
+            choices=[
+                ("⚡ Auto (Mnemosine → Gemini)", "auto"),
+                ("🧠 Mnemosine 332M", "mnemosine"),
+                ("🦙 Qwen 1.5B (local)", "qwen"),
+                ("✨ Gemini (API)", "gemini"),
+            ],
+            value="auto",
+            show_label=False,
+            elem_id="mn-mode-bar",
+        )
 
         with gr.Row(elem_classes=["mn-input-row"]):
             msg_box = gr.Textbox(
@@ -561,20 +656,20 @@ def create_demo() -> Any:
 
         send_btn.click(
             send_message,
-            inputs=[msg_box, chatbot, show_trace],
+            inputs=[msg_box, chatbot, show_trace, mode_selector],
             outputs=[msg_box, chatbot],
         )
         msg_box.submit(
             send_message,
-            inputs=[msg_box, chatbot, show_trace],
+            inputs=[msg_box, chatbot, show_trace, mode_selector],
             outputs=[msg_box, chatbot],
         )
         clear_btn.click(lambda: welcome, outputs=[chatbot])
 
         for btn, prompt_text in chip_buttons:
             btn.click(
-                lambda hist, st, q=prompt_text: send_message(q, hist, st),
-                inputs=[chatbot, show_trace],
+                lambda hist, st, md, q=prompt_text: send_message(q, hist, st, md),
+                inputs=[chatbot, show_trace, mode_selector],
                 outputs=[msg_box, chatbot],
             )
 

@@ -1,0 +1,287 @@
+"""Testes do roteador híbrido (Mnemosine 332M -> Google Gemini / Qwen local)."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mnemosine.agents import (
+    AgentResult,
+    AgentStep,
+    GeminiAPIProvider,
+    HybridRouter,
+    QwenLocalProvider,
+    mnemosine_abstained,
+    should_pre_escalate,
+)
+
+
+class _StubMnemosine:
+    name = "mnemosine"
+    label = "Mnemosine 332M (local)"
+
+    def __init__(self, result: AgentResult) -> None:
+        self.result = result
+        self.calls: list[str] = []
+
+    def ask(self, question: str) -> AgentResult:
+        self.calls.append(question)
+        return self.result
+
+
+class _StubQwen:
+    name = "qwen"
+    model_id = "Qwen/Qwen2.5-1.5B-Instruct"
+    label = "Qwen2.5-1.5B-Instruct (local)"
+    is_loaded = False
+
+    def __init__(self, reply: str = "Resposta Qwen local") -> None:
+        self.reply = reply
+        self.calls: list[tuple[str, list[tuple[str, str]] | None]] = []
+
+    def ask(
+        self,
+        question: str,
+        context_snippets: list[tuple[str, str]] | None = None,
+    ) -> str:
+        self.is_loaded = True
+        self.calls.append((question, context_snippets))
+        return self.reply
+
+
+class _StubGemini:
+    name = "gemini"
+    model_name = "gemini-2.5-flash"
+    label = "gemini-2.5-flash (API Google)"
+
+    def __init__(self, reply: str = "Resposta Gemini", configured: bool = True) -> None:
+        self.reply = reply
+        self.is_configured = configured
+        self.calls: list[tuple[str, list[tuple[str, str]] | None]] = []
+
+    def ask(
+        self,
+        question: str,
+        context_snippets: list[tuple[str, str]] | None = None,
+    ) -> str:
+        self.calls.append((question, context_snippets))
+        return self.reply
+
+
+def test_should_pre_escalate_detects_code_and_long_prompts() -> None:
+    assert should_pre_escalate("Um livro custa 48 reais e está com 25% de desconto.") is None
+    assert should_pre_escalate("Qual é a capital do Brasil?") is None
+    assert should_pre_escalate("Escreva um script Python para listar arquivos") is not None
+    assert should_pre_escalate("Corrija o bug neste trecho:\n```python\nx=1/0\n```") is not None
+    assert should_pre_escalate("a" * 520) is not None
+
+
+def test_mnemosine_abstained_distinguishes_grounded_vs_abstention() -> None:
+    calc_ok = AgentResult(
+        question="Quanto é 7 * 8?",
+        final_answer="56",
+        steps=[AgentStep("<tool>calc(7*8)</tool>", "calc", "7*8", "56")],
+        full_trace="<tool>calc(7*8)</tool><obs>56</obs><resposta>56</resposta>",
+    )
+    assert mnemosine_abstained(calc_ok) is None
+
+    search_ok = AgentResult(
+        question="Qual a capital do Brasil?",
+        final_answer="A capital do Brasil é Brasília.",
+        steps=[AgentStep("<tool>busca(capital Brasil)</tool>", "busca", "capital", "Brasília.")],
+        full_trace="",
+    )
+    assert mnemosine_abstained(search_ok) is None
+
+    search_empty = AgentResult(
+        question="Quem ganha a Copa 2034?",
+        final_answer="Não tenho como prever eventos futuros.",
+        steps=[
+            AgentStep(
+                "<tool>busca(copa 2034)</tool>",
+                "busca",
+                "copa 2034",
+                "Nenhum documento relevante encontrado.",
+            )
+        ],
+        full_trace="",
+    )
+    assert mnemosine_abstained(search_empty) is not None
+
+
+def test_hybrid_router_auto_keeps_local_when_mnemosine_resolves() -> None:
+    mn = _StubMnemosine(
+        AgentResult(
+            question="Quanto é 19 * 9?",
+            final_answer="171",
+            steps=[AgentStep("<tool>calc(19 * 9)</tool>", "calc", "19 * 9", "171")],
+            full_trace="<tool>calc(19 * 9)</tool><obs>171</obs><resposta>171</resposta>",
+        )
+    )
+    gem = _StubGemini()
+    qwen = _StubQwen()
+    router = HybridRouter(mnemosine=mn, qwen=qwen, gemini=gem)  # type: ignore[arg-type]
+
+    res = router.route("Quanto é 19 * 9?", mode="auto")
+    assert res.provider == "mnemosine"
+    assert res.answer == "171"
+    assert res.escalated is False
+    assert len(mn.calls) == 1
+    assert len(gem.calls) == 0
+    assert len(qwen.calls) == 0
+
+
+def test_hybrid_router_auto_pre_escalates_code_directly_to_gemini() -> None:
+    mn = _StubMnemosine(AgentResult("q", "x", [], ""))
+    gem = _StubGemini(reply="Aqui está o script Python...")
+    router = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=_StubQwen(),  # type: ignore[arg-type]
+        gemini=gem,  # type: ignore[arg-type]
+        retriever_fn=lambda _q: [("nota.txt", "Projeto usa Python 3.12")],
+    )
+
+    res = router.route("Escreva um script Python para backup", mode="auto")
+    assert res.provider == "gemini"
+    assert res.escalated is True
+    assert res.escalation_reason is not None
+    assert res.context_docs == ["nota.txt"]
+    # Não desperdiçou tempo rodando Mnemosine 332M em tarefa de código
+    assert len(mn.calls) == 0
+    assert len(gem.calls) == 1
+
+
+def test_hybrid_router_auto_escalates_on_abstention_and_handles_no_key() -> None:
+    abstain_res = AgentResult(
+        question="Qual a previsão do tempo?",
+        final_answer="Não tenho acesso a dados em tempo real.",
+        steps=[
+            AgentStep(
+                "<tool>busca(previsao tempo)</tool>",
+                "busca",
+                "previsao tempo",
+                "Nenhum documento relevante encontrado.",
+            )
+        ],
+        full_trace="",
+    )
+    mn = _StubMnemosine(abstain_res)
+    gem = _StubGemini(reply="Não consigo ver o clima agora, mas posso explicar...")
+    router = HybridRouter(mnemosine=mn, qwen=_StubQwen(), gemini=gem)  # type: ignore[arg-type]
+
+    res = router.route("Qual a previsão do tempo?", mode="auto")
+    assert res.provider == "gemini"
+    assert res.escalated is True
+    assert len(res.steps) == 1  # preserva traço do Mnemosine para transparência
+
+    # Sem chave Gemini: devolve abstenção honesta do Mnemosine com dica
+    router_no_key = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=_StubQwen(),  # type: ignore[arg-type]
+        gemini=_StubGemini(configured=False),  # type: ignore[arg-type]
+    )
+    res_local = router_no_key.route("Qual a previsão do tempo?", mode="auto")
+    assert res_local.provider == "mnemosine"
+    assert res_local.escalated is False
+    assert res_local.escalation_reason is not None
+    assert "GEMINI_API_KEY" in res_local.escalation_reason
+
+
+def test_hybrid_router_on_demand_qwen_receives_bm25_notes() -> None:
+    mn = _StubMnemosine(AgentResult("q", "x", [], ""))
+    qwen = _StubQwen(reply="A reunião é quinta às 14h.")
+    router = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=qwen,  # type: ignore[arg-type]
+        gemini=_StubGemini(configured=False),  # type: ignore[arg-type]
+        retriever_fn=lambda _q: [("reuniao.txt", "A reunião será quinta às 14h.")],
+    )
+
+    res = router.route("Quando é a reunião?", mode="qwen")
+    assert res.provider == "qwen"
+    assert res.answer == "A reunião é quinta às 14h."
+    assert res.context_docs == ["reuniao.txt"]
+    assert len(mn.calls) == 0
+    assert len(qwen.calls) == 1
+
+
+def test_gemini_api_provider_sends_header_key_and_parses_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def __init__(self, body: dict[str, Any]) -> None:
+            self._buf = io.BytesIO(json.dumps(body).encode("utf-8"))
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def _fake_urlopen(req: Any, timeout: float = 0.0) -> _FakeResponse:
+        captured["url"] = req.full_url
+        captured["headers"] = dict(req.header_items())
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        captured["timeout"] = timeout
+        return _FakeResponse(
+            {
+                "candidates": [
+                    {"content": {"parts": [{"text": "Resposta via API Gemini!"}]}}
+                ]
+            }
+        )
+
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    provider = GeminiAPIProvider(api_key="TEST_SECRET_KEY", model_name="gemini-2.5-flash")
+    answer = provider.ask(
+        "Resuma minha nota.",
+        context_snippets=[("nota.txt", "Mnemosine roda no Mac mini em 9,8s.")],
+    )
+    assert answer == "Resposta via API Gemini!"
+    # Segurança: a chave vai no header e NUNCA na URL
+    assert "TEST_SECRET_KEY" not in captured["url"]
+    headers_lower = {k.lower(): v for k, v in captured["headers"].items()}
+    assert headers_lower["x-goog-api-key"] == "TEST_SECRET_KEY"
+    user_text = captured["body"]["contents"][0]["parts"][0]["text"]
+    assert "nota.txt" in user_text
+
+
+def test_qwen_provider_defaults_and_ui_badge_formatting() -> None:
+    qwen = QwenLocalProvider()
+    assert qwen.model_id == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert qwen.is_loaded is False
+
+    import importlib.util
+
+    app_path = Path(__file__).resolve().parents[1] / "spaces" / "mnemosine" / "app.py"
+    spec = importlib.util.spec_from_file_location("mnemosine_space_app_router", app_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    html_out = mod.format_agent_reply(
+        answer="Aqui está o script.",
+        full_trace="",
+        num_steps=0,
+        elapsed_sec=1.2,
+        show_trace=True,
+        provider_label="gemini-2.5-flash (API Google)",
+        escalated=True,
+        escalation_reason="tarefa de código",
+        context_docs=["nota.txt"],
+    )
+    assert "gemini-2.5-flash (API Google)" in html_out
+    assert "escalado: tarefa de código" in html_out
+    assert "nota.txt" in html_out

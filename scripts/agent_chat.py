@@ -15,10 +15,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from pathlib import Path
 
 from mnemosine.agents import (
+    VALID_MODES,
+    GeminiAPIProvider,
+    HybridRouter,
+    MnemosineLocalProvider,
+    QwenLocalProvider,
     ToolAgent,
     ToolRegistry,
     make_bm25_search_tool,
@@ -125,6 +129,18 @@ def main() -> None:
             "para ~10-20x mais velocidade; 'fp32' desempacota na RAM; 'none' mantém original."
         ),
     )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        default="mnemosine",
+        choices=VALID_MODES,
+        help=(
+            "Motor de resposta: 'mnemosine' (332M local), 'auto' (Mnemosine -> Gemini), "
+            "'qwen' (Qwen local sob demanda) ou 'gemini' (API Google)."
+        ),
+    )
+    parser.add_argument("--qwen-model", type=str, default=None)
+    parser.add_argument("--gemini-model", type=str, default=None)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -144,37 +160,56 @@ def main() -> None:
     )
     agent = ToolAgent(model=model, tokenizer=tokenizer, registry=registry, device=device)
 
-    quant_tag = payload.get("quantization") or "fp32"
-    ram_mb = model_memory_bytes(model) / (1024**2)
-    print(
-        f"Agente Mnemosine pronto ({args.checkpoint.name} | {quant_tag} -> {cpu_backend} | "
-        f"{ram_mb:.1f} MB | docs={len(docs)} | device={device})",
-        flush=True,
-    )
+    def _retrieve_snippets(question: str) -> list[tuple[str, str]]:
+        hits = retriever.search(question, top_k=max(args.top_k, 2))
+        return [(chunk.source, chunk.text) for chunk, score in hits if score >= args.min_score]
 
-    def handle_question(question: str) -> None:
-        t0 = time.perf_counter()
-        res = agent.run(
-            question,
+    router = HybridRouter(
+        mnemosine=MnemosineLocalProvider(
+            agent=agent,
             max_steps=args.max_steps,
             max_tokens_per_step=args.max_tokens_per_step,
             temperature=args.temperature,
+        ),
+        qwen=QwenLocalProvider(model_id=args.qwen_model),
+        gemini=GeminiAPIProvider(model_name=args.gemini_model),
+        retriever_fn=_retrieve_snippets,
+    )
+
+    quant_tag = payload.get("quantization") or "fp32"
+    ram_mb = model_memory_bytes(model) / (1024**2)
+    active_mode = args.mode
+    print(
+        f"Agente Mnemosine pronto ({args.checkpoint.name} | {quant_tag} -> {cpu_backend} | "
+        f"{ram_mb:.1f} MB | docs={len(docs)} | device={device} | mode={active_mode})",
+        flush=True,
+    )
+    print(f"Motores: {' · '.join(router.status_badges())}", flush=True)
+
+    def handle_question(question: str, mode: str) -> None:
+        try:
+            res = router.route(question, mode=mode)
+        except Exception as exc:
+            print(f"[erro ({mode})] {exc}")
+            return
+        if args.show_trace and res.full_trace:
+            print(f"\n[Traço ({res.elapsed_sec:.2f}s)]\n{res.full_trace}")
+        extra = f" | escalado: {res.escalation_reason}" if res.escalated else ""
+        print(
+            f"Assistente [{res.provider_label}]: {res.answer}  "
+            f"({res.elapsed_sec:.2f}s | tools={len(res.steps)}{extra})"
         )
-        elapsed = time.perf_counter() - t0
-        if args.show_trace:
-            print(f"\n[Traço ({elapsed:.2f}s)]\n{res.full_trace}")
-        print(f"Assistente: {res.final_answer}  ({elapsed:.2f}s | tools={len(res.steps)})")
 
     if args.prompts:
         for p in args.prompts:
             print(f"\nUsuário: {p}")
-            handle_question(p)
+            handle_question(p, active_mode)
         return
 
-    print("Digite sua pergunta (ou 'sair' para encerrar).\n")
+    print("Digite sua pergunta, troque o modo com /auto /mnemosine /qwen /gemini, ou 'sair'.\n")
     while True:
         try:
-            q = input("Você: ").strip()
+            q = input(f"Você [{active_mode}]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\nEncerrando.")
             sys.exit(0)
@@ -182,7 +217,11 @@ def main() -> None:
             continue
         if q.lower() in {"sair", "exit", "quit"}:
             break
-        handle_question(q)
+        if q.lower().lstrip("/") in VALID_MODES and q.startswith("/"):
+            active_mode = q.lower().lstrip("/")
+            print(f"Modo alterado para: {active_mode}")
+            continue
+        handle_question(q, active_mode)
 
 
 if __name__ == "__main__":
