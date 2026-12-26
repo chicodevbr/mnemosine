@@ -305,3 +305,31 @@ def test_hybrid_coding_cli_routes_math_locally_and_code_to_gemini(
     assert r_math.provider == "mnemosine"
     assert r_math.answer == "36"
     assert loader_calls == 1
+
+
+def test_cli_load_env_file_last_line_wins_and_respects_shell(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    import os
+
+    cli_path = Path(__file__).resolve().parents[1] / "scripts" / "mnemosine_cli.py"
+    spec = importlib.util.spec_from_file_location("mnemosine_cli_script", cli_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    env_file = tmp_path / "mnemosine.env"
+    env_file.write_text(
+        "GEMINI_API_KEY=PLACEHOLDER\n"
+        "export GEMINI_API_KEY=CHAVE_REAL\n"
+        "GEMINI_MODEL=gemini-3.5-flash-lite\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_MODEL", "ja-no-shell")
+
+    mod.load_env_file(env_file)
+    assert os.environ["GEMINI_API_KEY"] == "CHAVE_REAL"
+    assert os.environ["GEMINI_MODEL"] == "ja-no-shell"

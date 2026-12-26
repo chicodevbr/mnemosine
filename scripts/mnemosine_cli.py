@@ -91,17 +91,20 @@ def _c(text: str, code: str) -> str:
 
 
 def load_env_file(env_path: Path) -> None:
-    """Carrega variáveis `KEY=VALUE` de `deploy/macmini/mnemosine.env` sem sobrescrever o shell."""
+    """Carrega `mnemosine.env` como o shell (última linha vence; não sobrescreve o shell)."""
     if not env_path.is_file():
         return
+    preexisting = set(os.environ)
     for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
         key, val = line.split("=", 1)
         key = key.strip()
         val = val.strip().strip('"').strip("'")
-        if key and key not in os.environ:
+        if key and key not in preexisting:
             os.environ[key] = val
 
 
