@@ -58,14 +58,9 @@ _PRE_ESCALATE_PATTERNS = (
     ),
 )
 
-# Pedidos de citação/trecho ou tradução que fichas factuais curtas locais não respondem
-# (aplicados sobre texto sem acentos e em minúsculas via `_plain()`).
+# Pedidos de tradução que fichas factuais locais não respondem
+# (citações/trechos são decididos em `is_kb_grounded` para respeitar notas locais com o trecho).
 _PRE_ESCALATE_TEXT_PATTERNS = (
-    re.compile(
-        r"\b(cite|citar|transcreva|transcrever|traga|mostre)\s+"
-        r"(um\s+|uma\s+|algum\s+|alguma\s+|o\s+|a\s+)?"
-        r"(trecho|citacao|frase|passagem|verso|paragrafo)\b"
-    ),
     re.compile(r"\b(traduza|traduzir)\s+(para|pro|para\s+o|para\s+a)\b"),
 )
 
@@ -454,7 +449,7 @@ def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None
     plain_text = _plain(text)
     for pattern in _PRE_ESCALATE_TEXT_PATTERNS:
         if pattern.search(plain_text):
-            return "pedido de citação ou tradução fora da base local"
+            return "pedido de tradução fora da base local"
     return None
 
 

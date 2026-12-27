@@ -80,8 +80,6 @@ def test_should_pre_escalate_detects_code_and_long_prompts() -> None:
     assert should_pre_escalate("Quem escreveu Dom Casmurro?") is None
     assert should_pre_escalate("Escreva um script Python para listar arquivos") is not None
     assert should_pre_escalate("Corrija o bug neste trecho:\n```python\nx=1/0\n```") is not None
-    assert should_pre_escalate("cite um trecho de Dom Casmurro") is not None
-    assert should_pre_escalate("cite um trecho de machado de assis") is not None
     assert should_pre_escalate("Traduza para o inglês: bom dia") is not None
     assert should_pre_escalate("a" * 520) is not None
 
@@ -738,3 +736,19 @@ def test_pedido_de_trecho_casa_quando_a_nota_traz_o_trecho() -> None:
         "brasilia é capital de qual país?",
         [("geo.txt", "A capital do Brasil é Brasília, no Distrito Federal.")],
     )
+
+    # Ponta a ponta no modo auto: nota local com o trecho fica no Mnemosine (não pré-escala)
+    mn = _StubMnemosine(
+        AgentResult("cite o trecho do poema da Ana", "O mar guarda o que a areia esquece.", [], "")
+    )
+    gem = _StubGemini(reply="Gemini não deveria ser chamado")
+    router = HybridRouter(
+        mnemosine=mn,  # type: ignore[arg-type]
+        qwen=_StubQwen(),  # type: ignore[arg-type]
+        gemini=gem,  # type: ignore[arg-type]
+        retriever_fn=lambda _q: nota,
+    )
+    res = router.route("cite o trecho do poema da Ana", mode="auto")
+    assert res.provider == "mnemosine"
+    assert res.escalated is False
+    assert len(gem.calls) == 0
