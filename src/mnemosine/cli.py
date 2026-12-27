@@ -39,7 +39,9 @@ from mnemosine.agents import (
     CodingTurnResult,
     FlywheelLogger,
     GeminiAPIProvider,
+    HTTPMCPClient,
     HybridCodingCLI,
+    MCPServerConfig,
     MnemosineLocalProvider,
     QwenLocalProvider,
     ToolActionPreview,
@@ -50,6 +52,7 @@ from mnemosine.agents import (
     drop_private_snippets,
     make_bm25_search_tool,
     make_calc_tool,
+    parse_mcp_servers_spec,
     parse_provider_chain,
     private_notes_to_apis_allowed,
 )
@@ -308,6 +311,7 @@ def print_config_report(
     tok_path: Path,
     notes_dir: Path,
     flywheel_path: Path | None = None,
+    mcp_configs: list[MCPServerConfig] | None = None,
 ) -> None:
     """Diagnóstico para quando o CLI roda fora do repositório e algo não é encontrado."""
 
@@ -332,6 +336,12 @@ def print_config_report(
     grok_set = bool(os.environ.get("XAI_API_KEY") or os.environ.get("GROK_API_KEY"))
     print(f"  XAI/GROK_API_KEY: {'definida' if grok_set else 'ausente'}")
     print(f"  cadeia failover : {' -> '.join(parse_provider_chain())}")
+    if mcp_configs:
+        for cfg in mcp_configs:
+            tok_tag = "com token" if cfg.bearer_token else "sem token"
+            print(f"  MCP ({cfg.name:<10}): {cfg.url} [{tok_tag}]")
+    else:
+        print("  MCP             : nenhum configurado (use MNEMOSINE_MCP_SERVERS ou --mcp)")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -438,8 +448,20 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Não carrega o Mnemosine 332M local (usa apenas Gemini/Qwen).",
     )
+    parser.add_argument(
+        "--mcp",
+        action="append",
+        default=[],
+        help="Servidor MCP HTTP remoto (ex.: cassandra=https://.../mcp). "
+        "Também lido de MNEMOSINE_MCP_SERVERS.",
+    )
     args = parser.parse_args(argv)
     args.workspace = args.workspace.expanduser().resolve()
+
+    try:
+        mcp_configs = parse_mcp_servers_spec(cli_specs=args.mcp)
+    except ValueError as exc:
+        raise SystemExit(f"Erro na configuração MCP: {exc}") from exc
 
     # Resolve caminhos padrão de checkpoint, notas e flywheel
     ckpt_path, tok_path, candidate_notes = resolve_paths(
@@ -456,6 +478,7 @@ def main(argv: list[str] | None = None) -> None:
             tok_path,
             candidate_notes,
             flywheel_path=flywheel_path,
+            mcp_configs=mcp_configs,
         )
         return
 
@@ -505,7 +528,25 @@ def main(argv: list[str] | None = None) -> None:
             return hits
         return drop_private_snippets(hits, private_names)
 
-    toolbox = WorkspaceToolbox(root=args.workspace, bm25_search_fn=retrieve_for_apis)
+    mcp_clients: list[HTTPMCPClient] = []
+    for cfg in mcp_configs:
+        client = HTTPMCPClient(cfg)
+        try:
+            tools = client.discover_tools()
+            mcp_clients.append(client)
+            print(
+                _c(f"  ✓ MCP '{cfg.name}' conectado ({len(tools)} ferramenta(s))", "2"),
+                flush=True,
+            )
+        except Exception as exc:
+            print(_c(f"  ⚠ MCP '{cfg.name}' indisponível: {exc}", "33"), flush=True)
+
+    toolbox = WorkspaceToolbox(
+        root=args.workspace,
+        bm25_search_fn=retrieve_for_apis,
+        mcp_clients=mcp_clients,
+        enable_fetch_url=True,
+    )
     cli = HybridCodingCLI(
         toolbox=toolbox,
         gemini_provider=GeminiAPIProvider(model_name=args.gemini_model),
@@ -555,7 +596,7 @@ def main(argv: list[str] | None = None) -> None:
     print(
         _c(
             "   Modos: /auto /mnemosine /qwen /gemini /groq /deepseek /grok /openai\n"
-            "   Ações: /aprovar /status /clear /yes /ask /help | sair\n",
+            "   Ações: /mcp /aprovar /status /clear /yes /ask /help | sair\n",
             "2",
         )
     )
@@ -610,6 +651,19 @@ def main(argv: list[str] | None = None) -> None:
                     )
                     tag = " (privado)" if uses_priv else ""
                     print(_c(f"✓ Última resposta confirmada no flywheel{tag}!", "32"))
+            elif cmd == "mcp":
+                if not toolbox.mcp_clients:
+                    print(
+                        "  Nenhum servidor MCP conectado. Use `--mcp nome=https://.../mcp` "
+                        "ou `MNEMOSINE_MCP_SERVERS` no mnemosine.env."
+                    )
+                else:
+                    for client in toolbox.mcp_clients:
+                        tok_tag = "com token" if client.config.bearer_token else "sem token"
+                        print(f"  MCP {client.name} ({client.url} · {tok_tag}):")
+                        for t in client.tools:
+                            perm = "leitura" if t.read_only else "escrita [s/N]"
+                            print(f"    - {t.local_name} [{perm}]")
             elif cmd == "status":
                 for line in cli.status_lines():
                     print(f"  {line}")
@@ -642,6 +696,7 @@ def main(argv: list[str] | None = None) -> None:
                     "  /deepseek   Força DeepSeek (deepseek-chat)\n"
                     "  /grok       Força xAI Grok (grok-3-mini)\n"
                     "  /openai     Força endpoint OpenAI-compatible (OpenAI/OpenRouter/Ollama)\n"
+                    "  /mcp        Lista servidores e ferramentas MCP conectados\n"
                     "  /aprovar    Confirma a última resposta (verified=true) no flywheel\n"
                     "  /status     Mostra motores, cadeia de failover e contador do flywheel\n"
                     "  /clear      Limpa memória da sessão de código\n"

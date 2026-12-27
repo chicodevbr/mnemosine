@@ -33,6 +33,13 @@ from mnemosine.agents.loop import (
     extract_escalation,
     extract_final_answer,
 )
+from mnemosine.agents.mcp_client import (
+    HTTPMCPClient,
+    MCPServerConfig,
+    MCPToolDef,
+    parse_mcp_servers_spec,
+    safe_fetch_url,
+)
 from mnemosine.agents.router import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_QWEN_MODEL,
@@ -120,6 +127,11 @@ __all__ = [
     "MUTATING_TOOLS",
     "ToolActionPreview",
     "WorkspaceToolbox",
+    "HTTPMCPClient",
+    "MCPServerConfig",
+    "MCPToolDef",
+    "parse_mcp_servers_spec",
+    "safe_fetch_url",
     "CodingToolEvent",
     "CodingTurnResult",
     "GeminiCodingAgent",

@@ -211,10 +211,11 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"gh[pousr]_[0-9A-Za-z]{30,}|github_pat_[0-9A-Za-z_]{30,}"),  # GitHub
     re.compile(r"hf_[0-9A-Za-z]{30,}"),  # Hugging Face
     re.compile(r"\b\d{8,10}:[0-9A-Za-z_\-]{30,}"),  # bot do Telegram
+    re.compile(r"(?i)\bBearer\s+[0-9A-Za-z._\-]{12,}"),  # Authorization Bearer
 )
 _SECRET_ASSIGN_RE = re.compile(
-    r"(?i)\b([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|SENHA)[A-Z0-9_]*)(\s*[=:]\s*)"
-    r"([\"']?)([^\s\"']{6,})\3"
+    r"(?i)(?:[\"']?)([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|SENHA|CHAVE)[A-Z0-9_]*)"
+    r"(?:[\"']?)(\s*[=:]\s*)([\"']?)([^\s\"',}]{6,})\3"
 )
 REDACTED = "[segredo removido]"
 
