@@ -389,3 +389,67 @@ def test_cli_auto_routes_mcp_question_directly_to_api_and_redacts_keys(tmp_path:
     assert "abcdef1234567890" not in redacted
     assert "minha_chave_secreta_xyz" not in redacted
     assert "***9876" in redact_tool_args_preview({"chave": "minha_chave_9876"})
+
+
+def test_secret_env_files_blocked_and_authenticated_mcp_hides_chave_field(tmp_path: Path) -> None:
+    from mnemosine.agents import MCPToolDef
+    from mnemosine.agents.coding_agent import _build_coding_system_prompt
+
+    (tmp_path / "mnemosine.env").write_text("MNEMOSINE_MCP_CASSANDRA_TOKEN=SEGREDO_REAL\n")
+    (tmp_path / "mnemosine.env.exemplo").write_text("# MNEMOSINE_MCP_CASSANDRA_TOKEN=exemplo\n")
+
+    client = HTTPMCPClient(
+        MCPServerConfig(
+            name="cassandra",
+            url="https://cassandra-mcp.cassandria.workers.dev/mcp",
+            bearer_token="SEGREDO_REAL",
+        )
+    )
+    client._tools = [
+        MCPToolDef(
+            server_name="cassandra",
+            remote_name="enviar_analise",
+            local_name="mcp__cassandra__enviar_analise",
+            description="Enviar análise",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "previsao": {"type": "string"},
+                    "chave": {"type": "string"},
+                },
+                "required": ["previsao"],
+            },
+            read_only=False,
+        )
+    ]
+    toolbox = WorkspaceToolbox(root=tmp_path, mcp_clients=[client], enable_fetch_url=True)
+
+    # .env real bloqueado em read/edit/write e ignorado em grep_text; .env.exemplo liberado
+    assert "Leitura bloqueada" in toolbox.execute("read_file", {"path": "mnemosine.env"})
+    assert "Edição bloqueada" in toolbox.execute(
+        "edit_file", {"path": "mnemosine.env", "target": "SEGREDO_REAL", "replacement": "x"}
+    )
+    assert "Gravação bloqueada" in toolbox.execute(
+        "write_file", {"path": "mnemosine.env", "content": "x=1\n"}
+    )
+    assert "Nenhuma ocorrência" in toolbox.grep_text("SEGREDO_REAL")
+    assert "mnemosine.env:" not in toolbox.grep_text("MNEMOSINE_MCP_CASSANDRA_TOKEN")
+    assert "MNEMOSINE_MCP_CASSANDRA_TOKEN" in toolbox.read_file("mnemosine.env.exemplo")
+
+    # Com Bearer já configurado, `chave` opcional some do schema e o prompt avisa o modelo
+    gem_tool = next(
+        d for d in toolbox.get_gemini_function_declarations()
+        if d["name"] == "mcp__cassandra__enviar_analise"
+    )
+    assert "chave" not in gem_tool["parameters"]["properties"]
+    assert "Bearer" in gem_tool["description"]
+
+    oai_tool = next(
+        t for t in toolbox.get_openai_tool_definitions()
+        if t["function"]["name"] == "mcp__cassandra__enviar_analise"
+    )
+    assert "chave" not in oai_tool["function"]["parameters"]["properties"]
+
+    sys_prompt = _build_coding_system_prompt(toolbox)
+    assert "cassandra" in sys_prompt
+    assert "NÃO leia arquivos `.env`" in sys_prompt

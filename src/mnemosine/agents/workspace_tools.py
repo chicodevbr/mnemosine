@@ -54,6 +54,20 @@ _DANGEROUS_CMD_PATTERNS = (
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"edit_file", "write_file", "run_command"})
 
+_SECRET_EXAMPLE_SUFFIXES = (".exemplo", ".example", ".sample", ".template")
+
+
+def is_secret_file(path: Path) -> bool:
+    """True para arquivos que guardam chaves/segredos locais (ex.: `.env`, `mnemosine.env`)."""
+    name = path.name.lower()
+    if any(name.endswith(suffix) for suffix in _SECRET_EXAMPLE_SUFFIXES):
+        return False
+    if name == ".env" or name.startswith(".env.") or name.endswith(".env"):
+        return True
+    if name in {"id_rsa", "id_ed25519", "id_ecdsa"} or name.endswith((".pem", ".key")):
+        return True
+    return False
+
 
 @dataclass(frozen=True)
 class ToolActionPreview:
@@ -97,6 +111,10 @@ class WorkspaceToolbox:
     @property
     def mcp_tool_defs(self) -> list[MCPToolDef]:
         return [tool for _, tool in self._mcp_tools.values()]
+
+    def authenticated_mcp_servers(self) -> list[str]:
+        """Nomes dos servidores MCP que já têm `Authorization: Bearer` configurado."""
+        return [client.name for client in self.mcp_clients if client.config.bearer_token]
 
     def is_mutating_tool(self, tool_name: str) -> bool:
         """True se a ferramenta modifica estado (local ou remoto) e exige confirmação."""
@@ -147,6 +165,11 @@ class WorkspaceToolbox:
     def read_file(self, path: str, start_line: int = 1, end_line: int = 200) -> str:
         """Lê trecho numerado de um arquivo de texto dentro do workspace."""
         target = self.resolve_path(path)
+        if is_secret_file(target):
+            raise PermissionError(
+                f"Leitura bloqueada: '{path}' é um arquivo de segredos (.env/chave). "
+                "O CLI já carrega e envia os tokens configurados automaticamente."
+            )
         if not target.is_file():
             return f"Erro: arquivo não encontrado: {path}"
         size = target.stat().st_size
@@ -182,6 +205,8 @@ class WorkspaceToolbox:
         for file_path in files:
             if not file_path.is_file():
                 continue
+            if is_secret_file(file_path):
+                continue
             parts = file_path.relative_to(self.root).parts
             if any(part in _IGNORED_DIRS for part in parts):
                 continue
@@ -208,6 +233,10 @@ class WorkspaceToolbox:
             target_str = str(args.get("target") or "")
             replacement = str(args.get("replacement") or "")
             target_path = self.resolve_path(rel)
+            if is_secret_file(target_path):
+                raise PermissionError(
+                    f"Edição bloqueada: '{rel}' é um arquivo de segredos (.env/chave)."
+                )
             if not target_path.is_file():
                 return ToolActionPreview(tool_name, f"Editar {rel} (arquivo não existe)")
             before = target_path.read_text(encoding="utf-8", errors="replace")
@@ -231,6 +260,10 @@ class WorkspaceToolbox:
             rel = str(args.get("path") or "")
             content = str(args.get("content") or "")
             target_path = self.resolve_path(rel)
+            if is_secret_file(target_path):
+                raise PermissionError(
+                    f"Gravação bloqueada: '{rel}' é um arquivo de segredos (.env/chave)."
+                )
             before = (
                 target_path.read_text(encoding="utf-8", errors="replace")
                 if target_path.is_file()
@@ -280,6 +313,10 @@ class WorkspaceToolbox:
     def edit_file(self, path: str, target: str, replacement: str) -> str:
         """Substitui a primeira ocorrência exata de `target` por `replacement` em `path`."""
         target_path = self.resolve_path(path)
+        if is_secret_file(target_path):
+            raise PermissionError(
+                f"Edição bloqueada: '{path}' é um arquivo de segredos (.env/chave)."
+            )
         if not target_path.is_file():
             return f"Erro: arquivo não encontrado: {path}"
         if not target:
@@ -300,6 +337,10 @@ class WorkspaceToolbox:
     def write_file(self, path: str, content: str) -> str:
         """Cria ou sobrescreve arquivo de texto dentro do workspace."""
         target_path = self.resolve_path(path)
+        if is_secret_file(target_path):
+            raise PermissionError(
+                f"Gravação bloqueada: '{path}' é um arquivo de segredos (.env/chave)."
+            )
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.write_text(content, encoding="utf-8")
         return (
@@ -548,6 +589,29 @@ class WorkspaceToolbox:
             for decl in cls.gemini_function_declarations()
         ]
 
+    @staticmethod
+    def _mcp_schema_for_model(
+        client: HTTPMCPClient, tool: MCPToolDef
+    ) -> tuple[str, dict[str, Any]]:
+        """Oculta campo opcional `chave`/`token` quando o cliente já autentica via Bearer."""
+        desc = tool.description
+        schema = dict(tool.input_schema)
+        if client.config.bearer_token:
+            desc += (
+                " (Autenticação Bearer já enviada automaticamente pelo cliente: "
+                "NÃO leia .env nem passe chave/token.)"
+            )
+            props = schema.get("properties")
+            req = set(schema.get("required") or [])
+            if isinstance(props, dict):
+                filtered = {
+                    k: v
+                    for k, v in props.items()
+                    if not (k.lower() in {"chave", "token"} and k not in req)
+                }
+                schema = {**schema, "properties": filtered}
+        return desc, schema
+
     def get_gemini_function_declarations(self) -> list[dict[str, Any]]:
         """Declarações para Gemini incluindo `fetch_url` (se ativo) e ferramentas MCP."""
         decls = list(self.gemini_function_declarations())
@@ -572,12 +636,13 @@ class WorkspaceToolbox:
                     },
                 }
             )
-        for _, tool in self._mcp_tools.values():
+        for client, tool in self._mcp_tools.values():
+            desc, schema = self._mcp_schema_for_model(client, tool)
             decls.append(
                 {
                     "name": tool.local_name,
-                    "description": tool.description,
-                    "parameters": sanitize_schema_for_gemini(tool.input_schema),
+                    "description": desc,
+                    "parameters": sanitize_schema_for_gemini(schema),
                 }
             )
         return decls
@@ -609,14 +674,15 @@ class WorkspaceToolbox:
                     },
                 }
             )
-        for _, tool in self._mcp_tools.values():
+        for client, tool in self._mcp_tools.values():
+            desc, schema = self._mcp_schema_for_model(client, tool)
             tools.append(
                 {
                     "type": "function",
                     "function": {
                         "name": tool.local_name,
-                        "description": tool.description,
-                        "parameters": sanitize_schema_for_openai(tool.input_schema),
+                        "description": desc,
+                        "parameters": sanitize_schema_for_openai(schema),
                     },
                 }
             )

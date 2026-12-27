@@ -55,6 +55,7 @@ from mnemosine.agents import (
     parse_mcp_servers_spec,
     parse_provider_chain,
     private_notes_to_apis_allowed,
+    redact_secrets,
 )
 from mnemosine.quant import optimize_for_cpu_inference
 from mnemosine.rag import BM25Retriever
@@ -286,8 +287,16 @@ def make_confirm_prompt(
 
 def print_tool_event(event: CodingToolEvent) -> None:
     status = _c("ok", "32") if event.approved else _c("cancelado", "33")
-    short_args = ", ".join(f"{k}={str(v)[:45]!r}" for k, v in event.args.items())
-    first_line = (event.output.splitlines()[0] if event.output else "")[:90]
+    masked_pairs: list[str] = []
+    for k, v in event.args.items():
+        if k.lower() in {"chave", "token", "secret", "password", "senha"}:
+            s = str(v)
+            shown = f"***{s[-4:]}" if len(s) > 4 else "***"
+            masked_pairs.append(f"{k}={shown!r}")
+        else:
+            masked_pairs.append(f"{k}={redact_secrets(str(v))[:45]!r}")
+    short_args = ", ".join(masked_pairs)
+    first_line = redact_secrets(event.output.splitlines()[0] if event.output else "")[:90]
     print(_c(f"  🛠️  {event.tool_name}({short_args}) [{status}] -> {first_line}", "2"))
 
 

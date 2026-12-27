@@ -175,6 +175,20 @@ def is_workspace_task(question: str) -> bool:
     return bool(_WORKSPACE_TASK_RE.search((question or "").strip()))
 
 
+def _build_coding_system_prompt(toolbox: WorkspaceToolbox) -> str:
+    base = _CODING_SYSTEM_PROMPT.format(workspace=toolbox.root.name or str(toolbox.root))
+    authed = toolbox.authenticated_mcp_servers()
+    if authed:
+        joined = ", ".join(authed)
+        base += (
+            f"\n8. Servidores MCP já autenticados automaticamente via cabeçalho "
+            f"`Authorization: Bearer`: {joined}. NÃO se cadastre de novo nesses servidores, "
+            "NÃO leia arquivos `.env` e NÃO passe `chave`/`token` nos argumentos — basta "
+            "chamar as ferramentas diretamente."
+        )
+    return base
+
+
 class GeminiCodingAgent:
     """Loop agêntico multi-passo com Function Calling nativo na REST API do Google Gemini."""
 
@@ -217,13 +231,7 @@ class GeminiCodingAgent:
 
         payload = {
             "system_instruction": {
-                "parts": [
-                    {
-                        "text": _CODING_SYSTEM_PROMPT.format(
-                            workspace=self.toolbox.root.name or str(self.toolbox.root)
-                        )
-                    }
-                ]
+                "parts": [{"text": _build_coding_system_prompt(self.toolbox)}]
             },
             "contents": contents,
             "tools": [{"functionDeclarations": self.toolbox.get_gemini_function_declarations()}],
@@ -388,9 +396,7 @@ class OpenAICompatCodingAgent:
     def _call_api(self) -> dict[str, Any]:
         sys_msg = {
             "role": "system",
-            "content": _CODING_SYSTEM_PROMPT.format(
-                workspace=self.toolbox.root.name or str(self.toolbox.root)
-            ),
+            "content": _build_coding_system_prompt(self.toolbox),
         }
         payload = {
             "model": self.provider.model_name,
