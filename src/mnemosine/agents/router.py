@@ -58,6 +58,17 @@ _PRE_ESCALATE_PATTERNS = (
     ),
 )
 
+# Pedidos de citação/trecho ou tradução que fichas factuais curtas locais não respondem
+# (aplicados sobre texto sem acentos e em minúsculas via `_plain()`).
+_PRE_ESCALATE_TEXT_PATTERNS = (
+    re.compile(
+        r"\b(cite|citar|transcreva|transcrever|traga|mostre)\s+"
+        r"(um\s+|uma\s+|algum\s+|alguma\s+|o\s+|a\s+)?"
+        r"(trecho|citacao|frase|passagem|verso|paragrafo)\b"
+    ),
+    re.compile(r"\b(traduza|traduzir)\s+(para|pro|para\s+o|para\s+a)\b"),
+)
+
 # Padrões de abstenção do Mnemosine 332M. São aplicados sobre o texto sem acentos e em
 # minúsculas, para pegar também "nao encontrei". Inclui todas as frases de abstenção usadas
 # no treino (`scripts/train_tool_agent.py`), como "Não encontrei essa informação...".
@@ -416,6 +427,10 @@ def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None
     for pattern in _PRE_ESCALATE_PATTERNS:
         if pattern.search(text):
             return "tarefa de código ou engenharia complexa"
+    plain_text = _plain(text)
+    for pattern in _PRE_ESCALATE_TEXT_PATTERNS:
+        if pattern.search(plain_text):
+            return "pedido de citação ou tradução fora da base local"
     return None
 
 

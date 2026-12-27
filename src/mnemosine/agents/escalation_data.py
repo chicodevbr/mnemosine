@@ -74,4 +74,6 @@ ESCALATION_DIRECT_TRAIN: list[str] = [
     "Monte um plano de estudos de 12 semanas para aprender cálculo.",
     "Escreva uma carta formal de reclamação para uma operadora de internet.",
     "Escreva um artigo completo explicando a história da computação.",
+    "Cite um trecho famoso de Os Lusíadas.",
+    "Transcreva a abertura de Memórias Póstumas de Brás Cubas.",
 ]

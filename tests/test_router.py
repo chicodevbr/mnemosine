@@ -77,8 +77,12 @@ class _StubGemini:
 def test_should_pre_escalate_detects_code_and_long_prompts() -> None:
     assert should_pre_escalate("Um livro custa 48 reais e está com 25% de desconto.") is None
     assert should_pre_escalate("Qual é a capital do Brasil?") is None
+    assert should_pre_escalate("Quem escreveu Dom Casmurro?") is None
     assert should_pre_escalate("Escreva um script Python para listar arquivos") is not None
     assert should_pre_escalate("Corrija o bug neste trecho:\n```python\nx=1/0\n```") is not None
+    assert should_pre_escalate("cite um trecho de Dom Casmurro") is not None
+    assert should_pre_escalate("cite um trecho de machado de assis") is not None
+    assert should_pre_escalate("Traduza para o inglês: bom dia") is not None
     assert should_pre_escalate("a" * 520) is not None
 
 
@@ -432,6 +436,12 @@ def test_auto_mode_escalates_partial_bm25_false_positive_like_sao_paulo() -> Non
     res_br = router.route("Qual é a capital do Brasil?", mode="auto")
     assert res_br.provider == "mnemosine"
     assert res_br.escalated is False
+    assert len(mn.calls) == 1
+
+    # Pedido de citação/trecho sobre obra presente na ficha local deve escalar direto
+    res_quote = router.route("cite um trecho de Dom Casmurro", mode="auto")
+    assert res_quote.provider == "gemini"
+    assert res_quote.escalated is True
     assert len(mn.calls) == 1
 
 
