@@ -18,6 +18,9 @@ ESCALATION_SEARCH_TRAIN: list[tuple[str, str]] = [
     ("Qual é a capital da Argentina?", "capital Argentina"),
     ("Qual a capital de Portugal?", "capital Portugal"),
     ("Qual é a capital do estado da Bahia?", "capital Bahia"),
+    # Mesma forma inversa dos exemplos positivos de Brasília, mas fora da base
+    ("Lima é a capital de qual país?", "Lima capital pais"),
+    ("Salvador é capital de que estado?", "Salvador capital estado"),
     ("Qual planeta é conhecido como planeta vermelho?", "planeta vermelho"),
     ("Quantas luas tem Júpiter?", "luas Jupiter"),
     ("Qual é a estrela mais próxima da Terra depois do Sol?", "estrela proxima Terra"),
@@ -76,4 +79,7 @@ ESCALATION_DIRECT_TRAIN: list[str] = [
     "Escreva um artigo completo explicando a história da computação.",
     "Cite um trecho famoso de Os Lusíadas.",
     "Transcreva a abertura de Memórias Póstumas de Brás Cubas.",
+    # A nota cita a obra, mas não traz texto dela: pedir trecho é escalar
+    "Reproduza uma passagem de Dom Casmurro.",
+    "Copie um parágrafo de Quincas Borba, de Machado de Assis.",
 ]

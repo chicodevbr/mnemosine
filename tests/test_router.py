@@ -704,3 +704,37 @@ def test_flywheel_keeps_qwen_pending_until_manual_approval(tmp_path: Path) -> No
     examples_after, stats_after = load_feedback_examples(log_path)
     assert stats_after == {"records": 3, "approved": 2}
     assert len(examples_after) == 2
+
+
+@pytest.mark.parametrize(
+    "pergunta",
+    [
+        "cite um trecho de machado de assis",
+        "Cite um trecho de Dom Casmurro",
+        "Escreva um poema sobre Brasília",
+        "Resuma Dom Casmurro",
+    ],
+)
+def test_pedido_de_trecho_ou_texto_nao_casa_com_nota_que_so_cita_a_obra(pergunta: str) -> None:
+    from mnemosine.agents.router import is_kb_grounded
+
+    notas = [
+        (
+            "literatura_brasil.txt",
+            "Dom Casmurro é um romance escrito por Machado de Assis e publicado em 1899, no "
+            "final do século XIX. A obra narra a história de Bentinho e Capitu.",
+        ),
+        ("brasil_geografia.txt", "A capital do Brasil é Brasília, no Distrito Federal."),
+    ]
+    assert not is_kb_grounded(pergunta, notas)
+
+
+def test_pedido_de_trecho_casa_quando_a_nota_traz_o_trecho() -> None:
+    from mnemosine.agents.router import is_kb_grounded
+
+    nota = [("poema.txt", "Trecho do poema da Ana: o mar guarda o que a areia esquece.")]
+    assert is_kb_grounded("cite o trecho do poema da Ana", nota)
+    assert is_kb_grounded(
+        "brasilia é capital de qual país?",
+        [("geo.txt", "A capital do Brasil é Brasília, no Distrito Federal.")],
+    )

@@ -57,6 +57,9 @@
 {"tipo": "caso", "id": "quase-maior-planeta-anel", "categoria": "quase_base", "pergunta": "Qual planeta tem os anéis mais famosos do Sistema Solar?", "esperado": "escalar"}
 {"tipo": "caso", "id": "quase-independencia-eua", "categoria": "quase_base", "pergunta": "Quando foi a independência dos Estados Unidos?", "esperado": "escalar"}
 {"tipo": "caso", "id": "quase-machado-outros", "categoria": "quase_base", "pergunta": "Quais outros livros Machado de Assis escreveu além de Dom Casmurro?", "esperado": "escalar"}
+{"tipo": "caso", "id": "nota-capital-inversa", "categoria": "nota", "pergunta": "brasilia é capital de qual país?", "esperado": "local", "resposta_contem": ["Brasil"]}
+{"tipo": "caso", "id": "quase-trecho-machado", "categoria": "quase_base", "pergunta": "cite um trecho de machado de assis", "esperado": "escalar"}
+{"tipo": "caso", "id": "quase-trecho-casmurro", "categoria": "quase_base", "pergunta": "Cite um trecho de Dom Casmurro", "esperado": "escalar"}
 {"tipo": "caso", "id": "quase-formula-sal", "categoria": "quase_base", "pergunta": "Qual a fórmula química do sal de cozinha?", "esperado": "escalar"}
 {"tipo": "caso", "id": "quase-constituicao-eua", "categoria": "quase_base", "pergunta": "Quando foi escrita a Constituição dos Estados Unidos?", "esperado": "escalar"}
 {"tipo": "caso", "id": "codigo-script-backup", "categoria": "codigo", "pergunta": "Escreva um script Python que faça backup de uma pasta.", "esperado": "escalar"}

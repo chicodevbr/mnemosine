@@ -347,6 +347,24 @@ def is_math_question(question: str) -> bool:
     return n_numbers >= 2 and bool(_MATH_WEAK_RE.search(text))
 
 
+# Pedidos de produzir ou reproduzir texto. A nota pode citar a obra ("Dom Casmurro ... Machado
+# de Assis") sem conter o que foi pedido: casar só pelos nomes fazia o 332M responder o fato da
+# nota no lugar do trecho. O que foi pedido (trecho, poema...) tem que estar na nota; um verbo de
+# produção sem esse objeto ("resuma X", "cite X") nunca casa.
+_REQUEST_NOUNS: frozenset[str] = frozenset(
+    {
+        "trecho", "trechos", "passagem", "paragrafo", "citacao", "citacoes", "frase", "frases",
+        "verso", "versos", "poema", "poesia", "letra", "estrofe", "resumo",
+    }
+)
+_REQUEST_VERBS: frozenset[str] = frozenset(
+    {
+        "cite", "citar", "resuma", "resumir", "escreva", "escrever", "redija", "redigir",
+        "transcreva", "reproduza", "traduza", "traduzir", "continue",
+    }
+)
+
+
 def is_kb_grounded(
     question: str,
     context_snippets: list[tuple[str, str]],
@@ -367,8 +385,14 @@ def is_kb_grounded(
         return False
 
     q_set = set(content_terms)
+    asked_for = q_set & _REQUEST_NOUNS
+    if not asked_for and q_set & _REQUEST_VERBS:
+        return False
+    q_set -= _REQUEST_VERBS
     for source, text in context_snippets:
         doc_terms = set(normalize_pt_tokens(text, remove_stopwords=True))
+        if asked_for - doc_terms:
+            continue  # a nota fala do assunto, mas não traz o que foi pedido
         matched = len(q_set & doc_terms)
         coverage = matched / len(q_set)
         if len(q_set) == 1:
