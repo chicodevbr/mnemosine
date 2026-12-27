@@ -344,8 +344,8 @@ def is_math_question(question: str) -> bool:
 
 # Pedidos de produzir ou reproduzir texto. A nota pode citar a obra ("Dom Casmurro ... Machado
 # de Assis") sem conter o que foi pedido: casar só pelos nomes fazia o 332M responder o fato da
-# nota no lugar do trecho. O que foi pedido (trecho, poema...) tem que estar na nota; um verbo de
-# produção sem esse objeto ("resuma X", "cite X") nunca casa.
+# nota no lugar do trecho. O que foi pedido (trecho, poema...) tem que estar na nota, e um verbo
+# de produção sem esse objeto ("resuma Dom Casmurro") não casa com nota da base geral.
 _REQUEST_NOUNS: frozenset[str] = frozenset(
     {
         "trecho", "trechos", "passagem", "paragrafo", "citacao", "citacoes", "frase", "frases",
@@ -357,6 +357,19 @@ _REQUEST_VERBS: frozenset[str] = frozenset(
         "cite", "citar", "resuma", "resumir", "escreva", "escrever", "redija", "redigir",
         "transcreva", "reproduza", "traduza", "traduzir", "continue",
     }
+)
+# "Cite a capital do Brasil" pede para *nomear*: sem objeto de citação, "cite" não bloqueia.
+_NAMING_VERBS: frozenset[str] = frozenset({"cite", "citar"})
+# Numa nota pessoal, resumir ou citar fala da própria nota ("resuma a reunião com a Ana"): o
+# texto da nota é o resumo/trecho pedido. Poema, tradução etc. continuam escalando.
+_NOTE_ITSELF_NOUNS: frozenset[str] = frozenset(
+    {
+        "trecho", "trechos", "passagem", "paragrafo", "citacao", "citacoes", "frase", "frases",
+        "resumo",
+    }
+)
+_NOTE_ITSELF_VERBS: frozenset[str] = frozenset(
+    {"cite", "citar", "resuma", "resumir", "transcreva", "reproduza"}
 )
 
 
@@ -379,14 +392,25 @@ def is_kb_grounded(
     if not content_terms:
         return False
 
-    q_set = set(content_terms)
-    asked_for = q_set & _REQUEST_NOUNS
-    if not asked_for and q_set & _REQUEST_VERBS:
-        return False
-    q_set -= _REQUEST_VERBS
+    q_all = set(content_terms)
+    asked_for = q_all & _REQUEST_NOUNS
+    production_verbs = (q_all & _REQUEST_VERBS) - _NAMING_VERBS
     for source, text in context_snippets:
+        private = bool(private_docs and source in private_docs)
+        q_set = q_all - _REQUEST_VERBS
+        needed = asked_for
+        if private:
+            # A nota pessoal é o próprio texto a resumir ou citar
+            needed = asked_for - _NOTE_ITSELF_NOUNS
+            q_set = q_set - _NOTE_ITSELF_NOUNS
+            if production_verbs - _NOTE_ITSELF_VERBS and not asked_for:
+                continue
+        elif production_verbs and not asked_for:
+            continue  # "resuma X": a nota da base geral só cita X, não traz o texto
+        if not q_set:
+            continue
         doc_terms = set(normalize_pt_tokens(text, remove_stopwords=True))
-        if asked_for - doc_terms:
+        if needed - doc_terms:
             continue  # a nota fala do assunto, mas não traz o que foi pedido
         matched = len(q_set & doc_terms)
         coverage = matched / len(q_set)
@@ -397,7 +421,7 @@ def is_kb_grounded(
             return True
         # Nota pessoal: basta cobrir mais da metade dos termos ("1 de 2" não basta, senão
         # "Quantos anos tem a Terra?" fica presa na nota do gato que "tem três anos").
-        elif private_docs and source in private_docs and matched >= 1 and coverage > 0.5:
+        elif private and matched >= 1 and coverage > 0.5:
             return True
     return False
 
@@ -417,6 +441,25 @@ def filter_grounded_snippets(
         for snippet in context_snippets
         if is_kb_grounded(question, [snippet], private_docs=private_docs)
     ]
+
+
+PRIVATE_NOTES_ENV = "MNEMOSINE_NOTAS_PESSOAIS_NAS_APIS"
+
+
+def private_notes_to_apis_allowed(override: str | None = None) -> bool:
+    """Notas pessoais só vão para APIs externas com `MNEMOSINE_NOTAS_PESSOAIS_NAS_APIS=1`."""
+    value = os.environ.get(PRIVATE_NOTES_ENV, "") if override is None else override
+    return value.strip() == "1"
+
+
+def drop_private_snippets(
+    context_snippets: list[tuple[str, str]],
+    private_docs: set[str] | None,
+) -> list[tuple[str, str]]:
+    """Tira as notas pessoais do contexto que sai da máquina (Gemini, Groq, DeepSeek...)."""
+    if not private_docs:
+        return list(context_snippets)
+    return [(src, txt) for src, txt in context_snippets if src not in private_docs]
 
 
 def uses_private_docs(result: RouteResult, private_docs: set[str] | None) -> bool:
@@ -1011,6 +1054,7 @@ class HybridRouter:
         qwen_fallback: bool = False,
         extra_providers: dict[str, Any] | None = None,
         provider_chain: tuple[str, ...] | None = None,
+        share_private_notes: bool | None = None,
     ) -> None:
         self.mnemosine = mnemosine
         self.qwen = qwen
@@ -1024,6 +1068,13 @@ class HybridRouter:
         # No modo auto, tenta o Qwen local quando todos os externos falham ou não têm chave.
         # Desligado por padrão: carregar o Qwen custa RAM e dezenas de segundos na 1ª vez.
         self.qwen_fallback = qwen_fallback
+        # Notas pessoais (`private_docs`) não saem para APIs externas, a não ser por escolha
+        # explícita (MNEMOSINE_NOTAS_PESSOAIS_NAS_APIS=1). O Qwen local continua recebendo.
+        self.share_private_notes = (
+            private_notes_to_apis_allowed()
+            if share_private_notes is None
+            else share_private_notes
+        )
 
     def _external_provider_map(self) -> dict[str, Any]:
         mapping: dict[str, Any] = {}
@@ -1041,6 +1092,13 @@ class HybridRouter:
             return list(self.retriever_fn(question))
         except Exception:
             return []
+
+    def _context_for_api(
+        self, context_snippets: list[tuple[str, str]], private_docs: set[str] | None
+    ) -> list[tuple[str, str]]:
+        if self.share_private_notes:
+            return list(context_snippets)
+        return drop_private_snippets(context_snippets, private_docs)
 
     def status_badges(self) -> list[str]:
         """Resumo curto dos motores configurados (para UI e terminal)."""
@@ -1135,7 +1193,9 @@ class HybridRouter:
                     f"{envs} não configurada. Defina a chave em `deploy/macmini/mnemosine.env` "
                     f"para usar {preset.get('display', mode)}."
                 )
-            ctx = self._retrieve_context(question, include_local_notes)
+            ctx = self._context_for_api(
+                self._retrieve_context(question, include_local_notes), private_docs
+            )
             answer = prov.ask(question, context_snippets=ctx)
             out = RouteResult(
                 question=question,
@@ -1241,11 +1301,12 @@ class HybridRouter:
         raw_ctx = self._retrieve_context(question, include_local_notes)
         failures: list[str] = []
         for provider in self._external_chain():
-            # Qwen 1,5B só recebe notas que cobrem a pergunta; o Gemini lida bem com ruído
+            # Qwen 1,5B só recebe notas que cobrem a pergunta; o Gemini lida bem com ruído.
+            # Nota pessoal não sai da máquina sem MNEMOSINE_NOTAS_PESSOAIS_NAS_APIS=1.
             ctx = (
                 filter_grounded_snippets(question, raw_ctx, private_docs=private_docs)
                 if provider.name == "qwen"
-                else raw_ctx
+                else self._context_for_api(raw_ctx, private_docs)
             )
             try:
                 answer = provider.ask(question, context_snippets=ctx)
