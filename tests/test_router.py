@@ -764,6 +764,8 @@ def test_pedido_de_trecho_casa_quando_a_nota_traz_o_trecho() -> None:
         ("R$ 1.380.000.000,00", [1.38e9]),
         ("3.3333", [3.3333]),
         ("Rende 1,38 bilhão.", [1.38e9]),
+        ("meio bilhão e cem mil", [500_100_000.0]),
+        ("algum milhão qualquer", []),
     ],
 )
 def test_parse_pt_numbers(texto: str, esperado: list[float]) -> None:

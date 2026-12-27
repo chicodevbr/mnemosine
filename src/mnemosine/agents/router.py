@@ -455,12 +455,13 @@ def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None
 
 _PT_NUMBER_RE = re.compile(
     r"(?P<num>\d{1,3}(?:\.\d{3})+(?!\d)(?:,\d+)?|\d+(?:[.,]\d+)?(?:e[+-]?\d+)?"
-    r"|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)"
+    r"|\b(?:meio|meia|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|cem)\b)"
     r"(?:\s+(?P<mag>mil|milhao|milhoes|bilhao|bilhoes|trilhao|trilhoes)\b)?"
 )
 _PT_SMALL_WORDS = {
-    "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5,
-    "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+    "meio": 0.5, "meia": 0.5, "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3,
+    "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+    "cem": 100,
 }
 _PT_MAGNITUDES = {
     "mil": 1e3, "milhao": 1e6, "milhoes": 1e6, "bilhao": 1e9, "bilhoes": 1e9,
