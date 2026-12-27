@@ -122,6 +122,23 @@ SEARCH_TRAIN_QA: list[tuple[str, str, str]] = [
         "capital Brasil regiao",
         "A capital do Brasil é Brasília, localizada no Distrito Federal, na região Centro-Oeste.",
     ),
+    # Direção inversa ("cidade -> país"): sem estes, o modelo só via "capital" em perguntas
+    # que escalam e pedia ajuda em "Brasília é capital de qual país?", que a nota responde.
+    (
+        "De que país Brasília é a capital?",
+        "Brasilia capital pais",
+        "Brasília é a capital do Brasil.",
+    ),
+    (
+        "A cidade de Brasília é capital de qual nação?",
+        "Brasilia capital Brasil",
+        "Brasília é a capital do Brasil, no Distrito Federal.",
+    ),
+    (
+        "Qual romance Machado de Assis publicou em 1899?",
+        "Machado de Assis romance 1899",
+        "Machado de Assis publicou Dom Casmurro em 1899.",
+    ),
     (
         "Onde fica a capital federal brasileira?",
         "capital Brasil Distrito Federal",
