@@ -47,8 +47,10 @@ from mnemosine.agents.router import (
     QwenLocalProvider,
     RouteResult,
     build_openai_compat_providers,
+    drop_private_snippets,
     mnemosine_abstained,
     parse_provider_chain,
+    private_notes_to_apis_allowed,
     redact_secrets,
     should_pre_escalate,
     uses_private_docs,
@@ -70,6 +72,8 @@ from mnemosine.agents.workspace_tools import (
 
 __all__ = [
     "uses_private_docs",
+    "drop_private_snippets",
+    "private_notes_to_apis_allowed",
     "Tool",
     "ToolRegistry",
     "safe_calc",

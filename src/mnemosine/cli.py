@@ -47,9 +47,11 @@ from mnemosine.agents import (
     ToolRegistry,
     WorkspaceToolbox,
     agent_protocol_from_payload,
+    drop_private_snippets,
     make_bm25_search_tool,
     make_calc_tool,
     parse_provider_chain,
+    private_notes_to_apis_allowed,
 )
 from mnemosine.quant import optimize_for_cpu_inference
 from mnemosine.rag import BM25Retriever
@@ -496,7 +498,14 @@ def main(argv: list[str] | None = None) -> None:
         else None
     )
 
-    toolbox = WorkspaceToolbox(root=args.workspace, bm25_search_fn=retrieve_snippets)
+    def retrieve_for_apis(query: str) -> list[tuple[str, str]]:
+        """Busca de notas que as APIs externas usam: sem as notas pessoais, salvo opt-in."""
+        hits = retrieve_snippets(query)
+        if private_notes_to_apis_allowed():
+            return hits
+        return drop_private_snippets(hits, private_names)
+
+    toolbox = WorkspaceToolbox(root=args.workspace, bm25_search_fn=retrieve_for_apis)
     cli = HybridCodingCLI(
         toolbox=toolbox,
         gemini_provider=GeminiAPIProvider(model_name=args.gemini_model),
