@@ -330,3 +330,38 @@ def test_leitura_a_toa_nao_marca_pergunta_de_fato_como_codigo(
     assert res.escalation_reason != "tarefa de código/workspace"
     linha = json.loads(log.path.read_text(encoding="utf-8").splitlines()[0])
     assert linha["escalation_reason"] != "tarefa de código/workspace"
+
+
+def test_limite_de_passos_no_gemini_faz_failover_para_groq_no_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli, _ws = _cli(tmp_path, monkeypatch)
+    # Limite baixo no teste para simular o Gemini em loop de ferramentas sem responder
+    cli.coding_agents["gemini"].max_tool_rounds = 2
+    groq_prompts: list[str] = []
+
+    def fake(req: Any, timeout: float = 0.0) -> _Resp:
+        if "generativelanguage" in req.full_url:
+            return _Resp(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [{"functionCall": {"name": "list_files", "args": {}}}]
+                            }
+                        }
+                    ]
+                }
+            )
+        body = json.loads(req.data.decode("utf-8"))
+        groq_prompts.append(body["messages"][-1]["content"])
+        return _texto("groq", "Concluído pelo Groq após o Gemini atingir o limite de passos.")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    res = cli.ask("liste os arquivos do projeto", mode="auto")
+    assert res.provider == "groq"
+    assert "Concluído pelo Groq" in res.answer
+    assert res.failover is not None and "limite de 2 passos" in res.failover
+    assert groq_prompts and "list_files" in groq_prompts[0]
+    # Histórico do Gemini ficou fechado (sem functionResponse solta)
+    assert cli.coding_agents["gemini"].history[-1]["role"] == "model"

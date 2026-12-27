@@ -118,6 +118,10 @@ class TurnInterruptedError(RuntimeError):
         self.events = events
 
 
+class MaxToolRoundsError(TurnInterruptedError):
+    """A API atingiu o limite máximo de rodadas de ferramenta sem finalizar a resposta."""
+
+
 # Limite do resumo compartilhado entre provedores (cada um recebe o texto em todo turno)
 _SHARED_ANSWER_CHARS = 2000
 
@@ -342,10 +346,18 @@ class GeminiCodingAgent:
                 events,
             ) from exc
 
-        return (
-            "Atingi o limite máximo de passos de ferramenta neste turno. "
-            "Peça para continuar se quiser que eu prossiga."
-        ), events
+        # Fecha o histórico limpo (sem resposta de ferramenta solta) e sinaliza failover no auto
+        del self.history[history_len_before:]
+        resumo = summarize_tool_events(events)
+        self.add_text_turn(
+            question,
+            f"[Limite de {self.max_tool_rounds} passos atingido depois de: {resumo}]",
+        )
+        raise MaxToolRoundsError(
+            f"{self.provider.label} atingiu o limite de {self.max_tool_rounds} passos de "
+            f"ferramenta sem finalizar ({resumo}).",
+            events,
+        )
 
 
 class OpenAICompatCodingAgent:
@@ -494,10 +506,18 @@ class OpenAICompatCodingAgent:
                 events,
             ) from exc
 
-        return (
-            "Atingi o limite máximo de passos de ferramenta neste turno. "
-            "Peça para continuar se quiser que eu prossiga."
-        ), events
+        # Fecha o histórico limpo (sem resposta de ferramenta solta) e sinaliza failover no auto
+        del self.history[history_len_before:]
+        resumo = summarize_tool_events(events)
+        self.add_text_turn(
+            question,
+            f"[Limite de {self.max_tool_rounds} passos atingido depois de: {resumo}]",
+        )
+        raise MaxToolRoundsError(
+            f"{self.provider.label} atingiu o limite de {self.max_tool_rounds} passos de "
+            f"ferramenta sem finalizar ({resumo}).",
+            events,
+        )
 
 
 class HybridCodingCLI:
@@ -727,8 +747,11 @@ class HybridCodingCLI:
                     self._cooldown_until[name] = time.monotonic() + RATE_LIMIT_COOLDOWN_SEC
                 failures.append(f"{prov.label} falhou: {exc}")
                 partial = exc.events if isinstance(exc, TurnInterruptedError) else []
-                if acted_on_workspace(partial):
-                    # Já mexeu no workspace: a próxima continua sabendo o que foi feito
+                if partial and (
+                    acted_on_workspace(partial, self.toolbox)
+                    or isinstance(exc, MaxToolRoundsError)
+                ):
+                    # Já executou ações ou travou em loop: a próxima API continua de onde parou
                     done_before.extend(partial)
                     prompt = continuation_prompt(question, prov.label, done_before)
                 continue
@@ -839,9 +862,16 @@ class HybridCodingCLI:
             if agent is None:
                 raise RuntimeError(f"Provedor desconhecido: {mode!r}.")
             prov = agent.provider
-            answer, events = agent.run_turn(
-                question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
-            )
+            try:
+                answer, events = agent.run_turn(
+                    question, confirm_fn=confirm_fn, on_tool_event=on_tool_event
+                )
+            except MaxToolRoundsError as exc:
+                answer = (
+                    "Atingi o limite máximo de passos de ferramenta neste turno. "
+                    "Peça para continuar se quiser que eu prossiga."
+                )
+                events = exc.events
             self._share_turn(mode, question, answer, events)
             reason = (
                 "tarefa de código/workspace"
