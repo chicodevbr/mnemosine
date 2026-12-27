@@ -752,3 +752,66 @@ def test_pedido_de_trecho_casa_quando_a_nota_traz_o_trecho() -> None:
     assert res.provider == "mnemosine"
     assert res.escalated is False
     assert len(gem.calls) == 0
+
+
+@pytest.mark.parametrize(
+    ("texto", "esperado"),
+    [
+        ("um bilhão e 200 milhões a 115% por ano", [1.2e9, 115.0]),
+        ("1.000 reais", [1000.0]),
+        ("3,5 vezes 2", [3.5, 2.0]),
+        ("1.2e9*1.15", [1.2e9, 1.15]),
+        ("R$ 1.380.000.000,00", [1.38e9]),
+        ("3.3333", [3.3333]),
+        ("Rende 1,38 bilhão.", [1.38e9]),
+    ],
+)
+def test_parse_pt_numbers(texto: str, esperado: list[float]) -> None:
+    from mnemosine.agents.router import parse_pt_numbers
+
+    assert parse_pt_numbers(texto) == pytest.approx(esperado)
+
+
+def _resultado_calc(pergunta: str, expressao: str, obs: str, resposta: str) -> object:
+    from mnemosine.agents.loop import AgentResult, AgentStep
+
+    passo = AgentStep(
+        generated_before_obs="", tool_name="calc", tool_arg=expressao, observation=obs
+    )
+    return AgentResult(question=pergunta, final_answer=resposta, steps=[passo], full_trace="")
+
+
+@pytest.mark.parametrize(
+    ("pergunta", "expressao", "obs", "resposta", "motivo"),
+    [
+        # Caso real: a calc rodou sobre números que não estavam na pergunta
+        (
+            "um bilhao e 200 milhoes a 115% por ano, rende quanto?",
+            "200*2",
+            "400",
+            "400",
+            "não usou os números",
+        ),
+        ("Quanto é 12 vezes 3?", "12*3", "36", "O resultado é 38.", "não bate"),
+        ("Quanto é 12 vezes 3?", "12*3", "36", "O resultado é 36.", None),
+        ("Quanto é 10 dividido por 3?", "10/3", "3.3333", "Dá aproximadamente 3,33.", None),
+        (
+            "um bilhão e 200 milhões a 115% por ano, rende quanto?",
+            "1200000000*1.15",
+            "1380000000",
+            "Rende 1,38 bilhão por ano.",
+            None,
+        ),
+    ],
+)
+def test_conta_local_conferida_contra_pergunta_e_calculadora(
+    pergunta: str, expressao: str, obs: str, resposta: str, motivo: str | None
+) -> None:
+    from mnemosine.agents.router import mnemosine_abstained
+
+    resultado = _resultado_calc(pergunta, expressao, obs, resposta)
+    reason = mnemosine_abstained(resultado)  # type: ignore[arg-type]
+    if motivo is None:
+        assert reason is None
+    else:
+        assert reason is not None and motivo in reason

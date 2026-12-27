@@ -310,3 +310,23 @@ def test_registro_web_de_api_externa_e_professor(tmp_path: Path) -> None:
         rating=0,
     )
     assert rec is not None and rec["source"] == "teacher"  # antes virava "user"
+
+
+def test_leitura_a_toa_nao_marca_pergunta_de_fato_como_codigo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = FlywheelLogger(tmp_path / "esc.jsonl")
+    cli, _ws = _cli(tmp_path, monkeypatch, flywheel=log)
+    respostas = iter(
+        [
+            _Resp({"candidates": [{"content": {"parts": [
+                {"functionCall": {"name": "list_files", "args": {}}}
+            ]}}]}),
+            _texto("gemini", "«Ao vencedor, as batatas!»"),
+        ]
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0.0: next(respostas))
+    res = cli.ask("cite um trecho de machado de assis", mode="auto")
+    assert res.escalation_reason != "tarefa de código/workspace"
+    linha = json.loads(log.path.read_text(encoding="utf-8").splitlines()[0])
+    assert linha["escalation_reason"] != "tarefa de código/workspace"

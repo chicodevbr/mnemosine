@@ -453,6 +453,93 @@ def should_pre_escalate(question: str, max_local_chars: int = 500) -> str | None
     return None
 
 
+_PT_NUMBER_RE = re.compile(
+    r"(?P<num>\d{1,3}(?:\.\d{3})+(?!\d)(?:,\d+)?|\d+(?:[.,]\d+)?(?:e[+-]?\d+)?"
+    r"|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)"
+    r"(?:\s+(?P<mag>mil|milhao|milhoes|bilhao|bilhoes|trilhao|trilhoes)\b)?"
+)
+_PT_SMALL_WORDS = {
+    "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5,
+    "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+}
+_PT_MAGNITUDES = {
+    "mil": 1e3, "milhao": 1e6, "milhoes": 1e6, "bilhao": 1e9, "bilhoes": 1e9,
+    "trilhao": 1e12, "trilhoes": 1e12,
+}
+
+
+def parse_pt_numbers(text: str) -> list[float]:
+    """Números de um texto em português, com milhar ("1.000"), vírgula decimal e grandezas.
+
+    "um bilhão e 200 milhões" vira 1.2e9 (grupos ligados por "e" com grandeza decrescente
+    são somados). Palavras como "um" só contam quando vêm com grandeza ("um bilhão").
+    """
+    plain = _plain(text)
+    values: list[tuple[float, float, int, int]] = []  # (valor, grandeza, início, fim)
+    for m in _PT_NUMBER_RE.finditer(plain):
+        raw, mag_word = m.group("num"), m.group("mag")
+        if raw in _PT_SMALL_WORDS:
+            if not mag_word:
+                continue
+            base = float(_PT_SMALL_WORDS[raw])
+        elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?", raw):
+            base = float(raw.replace(".", "").replace(",", "."))
+        else:
+            try:
+                base = float(raw.replace(",", "."))
+            except ValueError:
+                continue
+        mag = _PT_MAGNITUDES.get(mag_word or "", 1.0)
+        values.append((base * mag, mag, m.start(), m.end()))
+    merged: list[float] = []
+    prev: tuple[float, float, int, int] | None = None
+    for val in values:
+        if (
+            prev is not None
+            and prev[1] > val[1]
+            and re.fullmatch(r"\s+e\s+", plain[prev[3] : val[2]])
+        ):
+            prev = (prev[0] + val[0], val[1], prev[2], val[3])
+            merged[-1] = prev[0]
+            continue
+        merged.append(val[0])
+        prev = val
+    return merged
+
+
+def _same_number(a: float, b: float, rel: float = 1e-6) -> bool:
+    return abs(a - b) <= rel * max(1.0, abs(a), abs(b))
+
+
+def local_calc_mismatch(result: AgentResult) -> str | None:
+    """Confere a conta local contra a pergunta e contra a calculadora.
+
+    O 332M já respondeu "400" para "um bilhão e 200 milhões a 115% por ano": a `calc` rodou
+    sobre números que não estavam na pergunta. Duas checagens baratas:
+    - o maior número da pergunta tem que aparecer em alguma expressão da `calc`;
+    - a resposta final tem que trazer o resultado da última `calc` que deu certo.
+    """
+    calcs = [
+        step
+        for step in result.steps
+        if step.tool_name == "calc" and not step.observation.strip().lower().startswith("erro")
+    ]
+    if not calcs:
+        return None
+    question_numbers = parse_pt_numbers(result.question)
+    if question_numbers:
+        biggest = max(question_numbers, key=abs)
+        used = [n for step in calcs for n in parse_pt_numbers(step.tool_arg.replace("_", ""))]
+        if not any(_same_number(biggest, n) for n in used):
+            return "a conta local não usou os números da pergunta"
+    expected = parse_pt_numbers(calcs[-1].observation)
+    answer_numbers = parse_pt_numbers(result.final_answer or "")
+    # Tolerância de arredondamento: "3,33" bate com 3.3333 da calculadora
+    if expected and not any(_same_number(expected[-1], n, rel=0.01) for n in answer_numbers):
+        return "a resposta local não bate com a calculadora"
+    return None
+
+
 def mnemosine_abstained(result: AgentResult) -> str | None:
     """Detecta se o Mnemosine 332M se absteve ou não encontrou evidência na base local."""
     # Protocolo escalar-v1: o próprio modelo pede ajuda; é o sinal mais confiável. As
@@ -477,6 +564,10 @@ def mnemosine_abstained(result: AgentResult) -> str | None:
     )
     if calc_failed and not used_calc:
         return "a calculadora local não conseguiu resolver a expressão"
+    if used_calc:
+        mismatch = local_calc_mismatch(result)
+        if mismatch:
+            return mismatch
     if not used_calc and result.steps:
         all_empty_search = all(
             step.tool_name == "busca"

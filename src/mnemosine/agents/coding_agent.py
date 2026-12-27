@@ -58,7 +58,9 @@ _CODING_SYSTEM_PROMPT = (
     "use `write_file` para criar arquivos novos.\n"
     "3. Depois de editar código, ofereça ou rode os testes/linter (`run_command`) para validar.\n"
     "4. Se o usuário recusar uma ação mutante, respeite imediatamente e siga sem insistir.\n"
-    "5. Nunca invente conteúdo de arquivos que você não leu."
+    "5. Nunca invente conteúdo de arquivos que você não leu.\n"
+    "6. Perguntas gerais (fatos, contas, textos, citações) que não falam do workspace: "
+    "responda direto, sem usar ferramentas."
 )
 
 _WORKSPACE_TASK_RE = re.compile(
@@ -695,7 +697,10 @@ class HybridCodingCLI:
 
             self._cooldown_until.pop(name, None)
             events = done_before + events
-            effective_reason = "tarefa de código/workspace" if events else base_reason
+            # Uma leitura à toa (list_files numa pergunta de fato) não faz da pergunta uma
+            # tarefa de código: o flywheel treinaria "tarefa complexa" com ela.
+            is_code = is_workspace_task(question) or acted_on_workspace(events)
+            effective_reason = "tarefa de código/workspace" if is_code else base_reason
             failover = "; ".join(failures) or None
             self._share_turn(name, question, answer, events)
             self._log_teacher_turn(
@@ -801,7 +806,9 @@ class HybridCodingCLI:
             )
             self._share_turn(mode, question, answer, events)
             reason = (
-                "tarefa de código/workspace" if (events or is_workspace_task(question)) else None
+                "tarefa de código/workspace"
+                if (acted_on_workspace(events) or is_workspace_task(question))
+                else None
             )
             self._log_teacher_turn(
                 provider_name=prov.name,
