@@ -37,6 +37,7 @@ from mnemosine.agents import (
     encode_masked_segments,
     generate_abstention_tool_trajectories,
     generate_escalation_tool_trajectories,
+    generate_extractive_note_trajectories,
     generate_math_tool_trajectories,
     generate_search_tool_trajectories,
     load_trajectories_jsonl,
@@ -442,6 +443,12 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("runs/tool-agent"))
     parser.add_argument("--num-math", type=int, default=1200)
+    parser.add_argument(
+        "--num-extractive",
+        type=int,
+        default=500,
+        help="Número de trajetórias sintéticas de leitura extrativa sobre notas inéditas.",
+    )
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--grad-accum-steps", type=int, default=2)
@@ -534,18 +541,32 @@ def main() -> None:
     math_trajs = generate_math_tool_trajectories(
         args.num_math, registry=registry, difficulty="mixed", seed=args.seed, protocol=protocol
     )
-    # Equilibra busca factual + abstenção ancorada com os exemplos de calculadora
+    # Equilibra busca factual + leitura extrativa em notas inéditas + abstenção ancorada
+    search_repeat = 8 if args.num_extractive > 0 else 15
+    abstention_repeat = 8 if args.num_extractive > 0 else 12
     search_trajs = (
         generate_search_tool_trajectories(SEARCH_TRAIN_QA, registry=registry, protocol=protocol)
-        * 15
+        * search_repeat
     )
     abstention_trajs = (
         generate_abstention_tool_trajectories(
             ABSTENTION_TRAIN_QA, registry=registry, protocol=protocol
         )
-        * 12
+        * abstention_repeat
     )
     all_trajs = math_trajs + search_trajs + abstention_trajs
+    if args.num_extractive > 0:
+        extractive_trajs = generate_extractive_note_trajectories(
+            args.num_extractive,
+            registry=registry,
+            seed=args.seed + 77,
+            protocol=protocol,
+        )
+        all_trajs += extractive_trajs
+        print(
+            f"Leitura extrativa: +{len(extractive_trajs)} trajetórias sobre notas inéditas",
+            flush=True,
+        )
     if protocol == AGENT_PROTOCOL_ESCALAR:
         escalation_trajs = generate_escalation_tool_trajectories(
             ESCALATION_SEARCH_TRAIN, ESCALATION_DIRECT_TRAIN, registry=registry

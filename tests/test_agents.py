@@ -290,3 +290,98 @@ def test_tool_agent_kv_cache_reuse_matches_fresh_prefill() -> None:
         cache_state=None,
     )
     assert out2_cached == out2_fresh
+
+
+def test_math_trajectories_cover_diverse_easy_and_medium_patterns() -> None:
+    registry = ToolRegistry([make_calc_tool()])
+
+    easy = generate_math_tool_trajectories(240, registry=registry, difficulty="easy", seed=11)
+    easy_qs = "\n".join(t.question for t in easy)
+    assert "troco" in easy_qs
+    assert "% de " in easy_qs
+    assert "dobro de" in easy_qs
+    assert "triplo de" in easy_qs
+    assert "metade de" in easy_qs
+    assert " + " in easy_qs
+    assert "por hora" in easy_qs or "por litro" in easy_qs
+    for traj in easy:
+        full = "".join(t for t, _ in traj.segments)
+        assert full.count("<tool>calc(") == 1
+        assert extract_final_answer(full) == traj.expected_answer
+
+    medium = generate_math_tool_trajectories(160, registry=registry, difficulty="medium", seed=13)
+    med_qs = "\n".join(t.question for t in medium)
+    assert "% de desconto" in med_qs
+    assert "dobro da idade" in med_qs
+    assert any(w in med_qs for w in ("subir", "aumento", "acréscimo"))
+    for traj in medium:
+        full = "".join(t for t, _ in traj.segments)
+        assert full.count("<tool>calc(") == 2
+        assert extract_final_answer(full) == traj.expected_answer
+
+
+def test_extractive_note_trajectories_cover_answerable_and_escalar_negatives() -> None:
+    from mnemosine.agents import (
+        AGENT_PROTOCOL_ESCALAR,
+        AGENT_PROTOCOL_V0,
+        generate_extractive_note_trajectories,
+    )
+
+    registry = ToolRegistry([make_calc_tool()])
+
+    v0 = generate_extractive_note_trajectories(
+        60, registry=registry, seed=5, protocol=AGENT_PROTOCOL_V0
+    )
+    assert len(v0) == 60
+    assert all(t.kind == "extractive" for t in v0)
+    for traj in v0:
+        assert traj.segments[0][1] is False
+        assert traj.segments[1][1] is True
+        assert traj.segments[2][1] is False
+        assert traj.segments[2][0].startswith("\n<obs>[")
+        assert traj.segments[3][1] is True
+        assert "<escalar>" not in traj.segments[3][0]
+        assert extract_final_answer(traj.segments[3][0]) == traj.expected_answer
+
+    v1 = generate_extractive_note_trajectories(
+        120, registry=registry, seed=9, protocol=AGENT_PROTOCOL_ESCALAR
+    )
+    kinds = {t.kind for t in v1}
+    assert kinds == {"extractive", "escalation_extractive"}
+    neg = next(t for t in v1 if t.kind == "escalation_extractive")
+    assert neg.segments[2][1] is False
+    assert neg.segments[3] == ("<escalar>fora da base</escalar>", True)
+
+
+def test_synthetic_generators_do_not_leak_eval_suites() -> None:
+    from pathlib import Path
+
+    from mnemosine.agents import (
+        AGENT_PROTOCOL_ESCALAR,
+        generate_extractive_note_trajectories,
+    )
+    from mnemosine.eval.agent_suite import load_agent_suite
+    from mnemosine.eval.suite import filter_prompts, load_eval_prompts
+    from mnemosine.posttrain import normalize_for_dedup
+
+    repo_root = Path(__file__).resolve().parents[1]
+    _, agent_cases = load_agent_suite(repo_root / "eval" / "agente_pt.jsonl")
+    chat_prompts = filter_prompts(
+        load_eval_prompts(repo_root / "eval" / "prompts_pt.jsonl"), "chat"
+    )
+    eval_questions = {normalize_for_dedup(c.pergunta) for c in agent_cases} | {
+        normalize_for_dedup(p.prompt_for("chat")) for p in chat_prompts
+    }
+
+    registry = ToolRegistry([make_calc_tool()])
+    math_trajs = generate_math_tool_trajectories(
+        1800, registry=registry, difficulty="mixed", seed=42, protocol=AGENT_PROTOCOL_ESCALAR
+    )
+    extractive_trajs = generate_extractive_note_trajectories(
+        800, registry=registry, seed=119, protocol=AGENT_PROTOCOL_ESCALAR
+    )
+
+    generated_questions = {
+        normalize_for_dedup(t.question) for t in math_trajs + extractive_trajs
+    }
+    assert eval_questions.isdisjoint(generated_questions)
