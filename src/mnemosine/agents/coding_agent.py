@@ -35,6 +35,7 @@ from mnemosine.agents.router import (
     is_math_question,
     mnemosine_abstained,
     parse_provider_chain,
+    preset_limit,
     redact_secrets,
 )
 from mnemosine.agents.workspace_tools import (
@@ -296,6 +297,75 @@ def _run_tool(
     return toolbox.execute(name, args), True
 
 
+def estimate_tokens(text: str) -> int:
+    """Estimativa grosseira (≈3,5 caracteres por token em PT/código), só para o orçamento."""
+    return len(text or "") * 2 // 7 + 1
+
+
+def _message_tokens(msg: dict[str, Any]) -> int:
+    calls = msg.get("tool_calls")
+    extra = json.dumps(calls, ensure_ascii=False) if calls else ""
+    return estimate_tokens(str(msg.get("content") or "")) + estimate_tokens(extra) + 4
+
+
+# Saída de ferramenta antiga encolhida para caber no orçamento: começo e fim do texto
+_OLD_TOOL_OUTPUT_CHARS = 600
+
+
+def _shorten(text: str, keep: int, note: str) -> str:
+    half = keep // 2
+    return f"{text[:half]}\n[... {note} ...]\n{text[-half:]}"
+
+
+def fit_history(
+    history: list[dict[str, Any]], *, budget: int, turn_start: int
+) -> list[dict[str, Any]]:
+    """Corta o histórico enviado à API para caber em `budget` tokens, sem mudar o original.
+
+    Ordem: (1) tira turnos antigos inteiros, do mais velho para o mais novo; (2) encolhe as
+    saídas de ferramenta do turno atual, menos a última; (3) se ainda não couber, encurta a
+    última. O turno atual (pergunta e chamadas de ferramenta) fica sempre, para a conversa
+    continuar válida para a API.
+    """
+    older = list(history[:turn_start])
+    current = [dict(m) for m in history[turn_start:]]
+
+    def total() -> int:
+        return sum(_message_tokens(m) for m in older) + sum(_message_tokens(m) for m in current)
+
+    while older and total() > budget:
+        older.pop(0)
+        # Não começa com resposta solta: o turno antigo tem de abrir com a pergunta
+        while older and older[0].get("role") != "user":
+            older.pop(0)
+
+    tool_idx = [i for i, m in enumerate(current) if m.get("role") == "tool"]
+    if total() > budget:
+        for i in tool_idx[:-1]:
+            text = str(current[i].get("content") or "")
+            if len(text) > _OLD_TOOL_OUTPUT_CHARS:
+                current[i]["content"] = _shorten(
+                    text, _OLD_TOOL_OUTPUT_CHARS, "saída encurtada para caber no limite da API"
+                )
+            if total() <= budget:
+                break
+
+    # Ainda grande (ex.: a última leitura de arquivo sozinha passa do orçamento)
+    over = total() - budget
+    if over > 0 and tool_idx:
+        last = tool_idx[-1]
+        text = str(current[last].get("content") or "")
+        keep = max(_OLD_TOOL_OUTPUT_CHARS, len(text) - over * 7 // 2 - 200)
+        if keep < len(text):
+            current[last]["content"] = _shorten(
+                text,
+                keep,
+                "saída encurtada para caber no limite da API; leia um trecho menor com "
+                "start_line/end_line se precisar",
+            )
+    return older + current
+
+
 class GeminiCodingAgent:
     """Loop agêntico multi-passo com Function Calling nativo na REST API do Google Gemini."""
 
@@ -476,13 +546,27 @@ class OpenAICompatCodingAgent:
         toolbox: WorkspaceToolbox,
         *,
         max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
-        max_output_tokens: int = 4096,
+        max_output_tokens: int | None = None,
+        max_input_tokens: int | None = None,
     ) -> None:
         self.provider = provider
         self.toolbox = toolbox
         self.max_tool_rounds = max_tool_rounds
-        self.max_output_tokens = max_output_tokens
+        # Teto de saída e orçamento de entrada por provedor (o Groq grátis tem 8000 tokens
+        # por minuto contando os dois). `<NOME>_CODING_MAX_OUTPUT_TOKENS` e
+        # `<NOME>_MAX_INPUT_TOKENS` no ambiente mudam os valores do preset.
+        self.max_output_tokens = (
+            max_output_tokens
+            if max_output_tokens is not None
+            else preset_limit(provider.name, "coding_max_output_tokens", 4096) or 4096
+        )
+        self.max_input_tokens = (
+            max_input_tokens
+            if max_input_tokens is not None
+            else preset_limit(provider.name, "max_input_tokens", None)
+        )
         self.history: list[dict[str, Any]] = []
+        self._turn_start = 0
 
     def reset(self) -> None:
         self.history.clear()
@@ -499,10 +583,22 @@ class OpenAICompatCodingAgent:
                 self.toolbox, self.provider.model_name, rounds_left
             ),
         }
+        tools = self.toolbox.get_openai_tool_definitions()
+        messages = [sys_msg, *self.history]
+        if self.max_input_tokens:
+            fixed = estimate_tokens(json.dumps(tools, ensure_ascii=False))
+            messages = [
+                sys_msg,
+                *fit_history(
+                    self.history,
+                    budget=self.max_input_tokens - fixed - estimate_tokens(sys_msg["content"]),
+                    turn_start=self._turn_start,
+                ),
+            ]
         payload = {
             "model": self.provider.model_name,
-            "messages": [sys_msg, *self.history],
-            "tools": self.toolbox.get_openai_tool_definitions(),
+            "messages": messages,
+            "tools": tools,
             "tool_choice": "auto",
             "temperature": self.provider.temperature,
             "max_tokens": self.max_output_tokens,
@@ -518,6 +614,7 @@ class OpenAICompatCodingAgent:
         done_before: list[CodingToolEvent] | None = None,
     ) -> tuple[str, list[CodingToolEvent]]:
         history_len_before = len(self.history)
+        self._turn_start = history_len_before
         self.history.append({"role": "user", "content": question})
         events: list[CodingToolEvent] = []
 

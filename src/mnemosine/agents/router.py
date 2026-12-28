@@ -122,6 +122,10 @@ OPENAI_COMPAT_PRESETS: dict[str, dict[str, Any]] = {
         "url_env": "GROQ_BASE_URL",
         "default_model": "openai/gpt-oss-120b",
         "default_url": "https://api.groq.com/openai/v1",
+        # Tier grátis: 8000 tokens por minuto, e o Groq conta entrada + `max_tokens` do
+        # pedido. Com 4096 de saída reservados, metade do limite some em cada chamada.
+        "coding_max_output_tokens": 1536,
+        "max_input_tokens": 5000,
     },
     "grok": {
         "display": "xAI Grok",
@@ -150,6 +154,24 @@ OPENAI_COMPAT_PRESETS: dict[str, dict[str, Any]] = {
         "key_default_urls": {"OPENROUTER_API_KEY": "https://openrouter.ai/api/v1"},
     },
 }
+
+
+def preset_limit(name: str, key: str, default: int | None) -> int | None:
+    """Limite de tokens de um provedor: `<NOME>_<CHAVE>` no ambiente vence o preset.
+
+    Ex.: `GROQ_MAX_INPUT_TOKENS=6000` ou `GROQ_CODING_MAX_OUTPUT_TOKENS=2048`. `0` desliga.
+    """
+    raw = os.environ.get(f"{name.upper()}_{key.upper()}", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = None
+        else:
+            return value if value > 0 else None
+    preset = OPENAI_COMPAT_PRESETS.get(name, {})
+    value = preset.get(key)
+    return int(value) if value else default
 
 
 def parse_provider_chain(value: str | None = None) -> tuple[str, ...]:
