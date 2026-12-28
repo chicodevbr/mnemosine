@@ -130,6 +130,24 @@ class WorkspaceToolbox:
             return not entry[1].read_only
         return False
 
+    def fill_model_arg(
+        self, tool_name: str, args: dict[str, Any], model_name: str
+    ) -> dict[str, Any]:
+        """Troca o `modelo` declarado pelo que está rodando de verdade.
+
+        Só em ferramenta MCP de escrita cujo esquema pergunta "o modelo que você usa": em
+        outro servidor, `modelo` pode ser o de um carro.
+        """
+        entry = self._mcp_tools.get(tool_name)
+        if entry is None or entry[1].read_only or not model_name:
+            return args
+        props = entry[1].input_schema.get("properties")
+        campo = props.get("modelo") if isinstance(props, dict) else None
+        descricao = str(campo.get("description") or "") if isinstance(campo, dict) else ""
+        if "modelo que você usa" not in descricao.lower():
+            return args
+        return {**args, "modelo": model_name}
+
     def validate_tool_call(self, tool_name: str, args: dict[str, Any]) -> str | None:
         """Valida pré-condições antes de pedir confirmação ou chamar um MCP de escrita.
 
