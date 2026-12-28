@@ -349,7 +349,7 @@ def test_mcp_write_tool_is_fail_closed_and_masks_chave_in_preview(
         GeminiAPIProvider(api_key="k", model_name="gemini-3.5-flash-lite"),
         toolbox,
     )
-    monkeypatch.setattr(agent, "_call_gemini", lambda _contents: next(turns))
+    monkeypatch.setattr(agent, "_call_gemini", lambda *_args: next(turns))
     _ans, events = agent.run_turn("envie análise", confirm_fn=None)
     assert called_remote == []
     assert events[0].approved is False
@@ -648,7 +648,7 @@ def test_evidence_guardrail_blocks_unfetched_urls_and_fabricated_quotes_before_c
         GeminiAPIProvider(api_key="k", model_name="gemini-3.5-flash-lite"),
         toolbox,
     )
-    monkeypatch.setattr(agent, "_call_gemini", lambda _contents: next(turns))
+    monkeypatch.setattr(agent, "_call_gemini", lambda *_args: next(turns))
     _ans, events = agent.run_turn(
         "envie réplica",
         confirm_fn=lambda prev: (confirm_calls.append(prev), True)[1],

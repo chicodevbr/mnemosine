@@ -220,6 +220,31 @@ _SECRET_ASSIGN_RE = re.compile(
 REDACTED = "[segredo removido]"
 
 
+# Quanto vale esperar por uma cota por minuto antes de passar para a próxima API
+MAX_RATE_LIMIT_WAIT_SEC = 30.0
+
+# Groq: "Please try again in 1m2.5s" ou "in 450ms"; Gemini: "retry in 12.3s" e "retryDelay": "12s"
+_WAIT_HINT_RE = re.compile(
+    r"(?:(?:try again|retry) in |\"retryDelay\":\s*\")"
+    r"(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m(?!s))?(?:(?P<s>\d+(?:\.\d+)?)(?P<ms>m?)s)?",
+    flags=re.IGNORECASE,
+)
+
+
+def requested_wait_sec(headers: Any, body: str) -> float | None:
+    """A espera que a API pediu num 429, com uma folga pequena, ou None se não pediu."""
+    waits: list[float] = []
+    for hint in _WAIT_HINT_RE.finditer(body or ""):
+        if hint["h"] or hint["m"] or hint["s"]:
+            seconds = float(hint["s"] or 0) / (1000 if hint["ms"] else 1)
+            waits.append(int(hint["h"] or 0) * 3600 + int(hint["m"] or 0) * 60 + seconds)
+    try:
+        waits.append(float((headers or {}).get("Retry-After") or ""))
+    except ValueError:
+        pass  # sem o cabeçalho, ou com uma data no lugar dos segundos
+    return max(waits) + 0.5 if waits else None
+
+
 def redact_secrets(text: str) -> str:
     """Troca chaves e tokens por `[segredo removido]` antes de gravar no flywheel."""
     if not text:
@@ -864,11 +889,15 @@ class GeminiAPIProvider:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     return str(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="ignore")[:300]
+                body = exc.read().decode("utf-8", errors="ignore")
+                detail = body[:300]
                 if exc.code in {429, 500, 503} and attempt < self.max_retries:
                     attempt += 1
-                    time.sleep(self.retry_wait_sec * attempt)
-                    continue
+                    wait = requested_wait_sec(exc.headers, body) if exc.code == 429 else None
+                    # Espera longa demais não vale: a próxima API da cadeia assume
+                    if wait is None or wait <= MAX_RATE_LIMIT_WAIT_SEC:
+                        time.sleep(self.retry_wait_sec * attempt if wait is None else wait)
+                        continue
                 raise RuntimeError(f"Erro HTTP {exc.code} na API Gemini: {detail}") from exc
             except (urllib.error.URLError, TimeoutError) as exc:
                 reason = getattr(exc, "reason", exc)
@@ -992,11 +1021,15 @@ class OpenAICompatProvider:
                     raw = str(resp.read().decode("utf-8"))
                     return dict(json.loads(raw))
             except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="ignore")[:300]
+                body = exc.read().decode("utf-8", errors="ignore")
+                detail = body[:300]
                 if exc.code in {429, 500, 503} and attempt < self.max_retries:
                     attempt += 1
-                    time.sleep(self.retry_wait_sec * attempt)
-                    continue
+                    wait = requested_wait_sec(exc.headers, body) if exc.code == 429 else None
+                    # Espera longa demais não vale: a próxima API da cadeia assume
+                    if wait is None or wait <= MAX_RATE_LIMIT_WAIT_SEC:
+                        time.sleep(self.retry_wait_sec * attempt if wait is None else wait)
+                        continue
                 raise RuntimeError(
                     f"Erro HTTP {exc.code} na API {self.display_name}: {detail}"
                 ) from exc
