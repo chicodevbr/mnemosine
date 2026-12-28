@@ -17,10 +17,13 @@ from typing import Any
 from mnemosine.agents.mcp_client import (
     HTTPMCPClient,
     MCPToolDef,
+    normalize_url_key,
     redact_tool_args_preview,
-    safe_fetch_url,
+    safe_fetch_url_with_meta,
+    safe_web_search,
     sanitize_schema_for_gemini,
     sanitize_schema_for_openai,
+    validate_evidences_against_fetched,
 )
 from mnemosine.agents.tools import safe_calc
 
@@ -99,6 +102,8 @@ class WorkspaceToolbox:
         self.enable_fetch_url = enable_fetch_url
         self.mcp_clients: list[HTTPMCPClient] = list(mcp_clients or [])
         self._mcp_tools: dict[str, tuple[HTTPMCPClient, MCPToolDef]] = {}
+        # Cache das páginas abertas via `fetch_url` nesta sessão para verificar evidências
+        self._fetched_pages: dict[str, str] = {}
         self.refresh_mcp_tools()
 
     def refresh_mcp_tools(self) -> None:
@@ -124,6 +129,24 @@ class WorkspaceToolbox:
         if entry is not None:
             return not entry[1].read_only
         return False
+
+    def validate_tool_call(self, tool_name: str, args: dict[str, Any]) -> str | None:
+        """Valida pré-condições antes de pedir confirmação ou chamar um MCP de escrita.
+
+        Quando `enable_fetch_url` está ativo e uma ferramenta MCP recebe `evidencias`,
+        confere se toda URL foi aberta via `fetch_url` e se cada `trecho` existe
+        literalmente na página aberta — evitando gastar cota com links ou trechos inválidos.
+        """
+        if not self.enable_fetch_url:
+            return None
+        entry = self._mcp_tools.get(tool_name)
+        if entry is None or entry[1].read_only:
+            return None
+        if "evidencias" in args:
+            return validate_evidences_against_fetched(
+                args.get("evidencias"), self._fetched_pages
+            )
+        return None
 
     def resolve_path(self, rel_path: str) -> Path:
         """Resolve `rel_path` dentro de `self.root` bloqueando path traversal (`..`)."""
@@ -298,10 +321,13 @@ class WorkspaceToolbox:
         mcp_entry = self._mcp_tools.get(tool_name)
         if mcp_entry is not None:
             _, tool = mcp_entry
+            detail = redact_tool_args_preview(args)
+            if self.enable_fetch_url and isinstance(args.get("evidencias"), list):
+                detail = "✓ Evidências verificadas nas páginas abertas via fetch_url\n" + detail
             return ToolActionPreview(
                 tool_name,
                 f"Enviar ação externa via MCP '{tool.server_name}.{tool.remote_name}'",
-                detail=redact_tool_args_preview(args),
+                detail=detail,
                 # Ações externas de escrita sempre exigem confirmação explícita [s/N]
                 dangerous=not tool.read_only,
             )
@@ -420,9 +446,23 @@ class WorkspaceToolbox:
                     return "Nenhuma nota relevante encontrada."
                 return "\n\n".join(f"[{src}]\n{txt}" for src, txt in hits)
             if tool_name == "fetch_url" and self.enable_fetch_url:
-                return safe_fetch_url(str(args.get("url") or ""))
+                req_url = str(args.get("url") or "")
+                formatted, final_url, full_text = safe_fetch_url_with_meta(req_url)
+                if final_url and full_text:
+                    self._fetched_pages[normalize_url_key(req_url)] = full_text
+                    self._fetched_pages[normalize_url_key(final_url)] = full_text
+                return formatted
+            if tool_name == "web_search" and self.enable_fetch_url:
+                return safe_web_search(
+                    query=str(args.get("query") or ""),
+                    source=str(args.get("source") or "auto"),
+                    max_results=int(args.get("max_results") or 6),
+                )
             mcp_entry = self._mcp_tools.get(tool_name)
             if mcp_entry is not None:
+                validation_error = self.validate_tool_call(tool_name, args)
+                if validation_error:
+                    return validation_error
                 client, tool = mcp_entry
                 return client.call_tool(tool.remote_name, args)
             return f"Erro: ferramenta desconhecida '{tool_name}'."
@@ -618,6 +658,41 @@ class WorkspaceToolbox:
         if self.enable_fetch_url:
             decls.append(
                 {
+                    "name": "web_search",
+                    "description": (
+                        "Pesquisa fontes públicas reais na web (artigos de tecnologia, estudos "
+                        "científicos e enciclopédia) retornando títulos e URLs válidas. Sempre "
+                        "abra a URL escolhida com `fetch_url` antes de citar qualquer trecho."
+                    ),
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "query": {
+                                "type": "STRING",
+                                "description": (
+                                    "Termos de busca (em inglês costuma retornar mais estudos "
+                                    "técnicos e artigos científicos)."
+                                ),
+                            },
+                            "source": {
+                                "type": "STRING",
+                                "enum": ["auto", "tech", "academic", "wiki"],
+                                "description": (
+                                    "Escopo: auto (padrão), tech (notícias/artigos), "
+                                    "academic (papers científicos OpenAlex) ou wiki."
+                                ),
+                            },
+                            "max_results": {
+                                "type": "INTEGER",
+                                "description": "Número de resultados (1 a 10, padrão 6).",
+                            },
+                        },
+                        "required": ["query"],
+                    },
+                }
+            )
+            decls.append(
+                {
                     "name": "fetch_url",
                     "description": (
                         "Abre uma página HTTP(S) pública (somente leitura) e retorna URL, "
@@ -651,6 +726,41 @@ class WorkspaceToolbox:
         """Declarações OpenAI-compatible incluindo `fetch_url` e ferramentas MCP."""
         tools = list(self.openai_tool_definitions())
         if self.enable_fetch_url:
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "web_search",
+                        "description": (
+                            "Pesquisa fontes públicas reais na web (artigos de tecnologia, "
+                            "estudos científicos e enciclopédia) retornando títulos e URLs "
+                            "válidas. Sempre abra a URL escolhida com `fetch_url` antes de citar."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {
+                                    "type": "string",
+                                    "description": (
+                                        "Termos de busca (em inglês costuma retornar mais "
+                                        "estudos técnicos e artigos científicos)."
+                                    ),
+                                },
+                                "source": {
+                                    "type": "string",
+                                    "enum": ["auto", "tech", "academic", "wiki"],
+                                    "description": "Escopo: auto, tech, academic ou wiki.",
+                                },
+                                "max_results": {
+                                    "type": "integer",
+                                    "description": "Número de resultados (1 a 10, padrão 6).",
+                                },
+                            },
+                            "required": ["query"],
+                        },
+                    },
+                }
+            )
             tools.append(
                 {
                     "type": "function",

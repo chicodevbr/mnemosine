@@ -40,6 +40,7 @@ from mnemosine.agents.mcp_client import (
     MCPToolDef,
     parse_mcp_servers_spec,
     safe_fetch_url,
+    safe_web_search,
 )
 from mnemosine.agents.router import (
     DEFAULT_GEMINI_MODEL,
@@ -133,6 +134,7 @@ __all__ = [
     "MCPToolDef",
     "parse_mcp_servers_spec",
     "safe_fetch_url",
+    "safe_web_search",
     "CodingToolEvent",
     "CodingTurnResult",
     "GeminiCodingAgent",

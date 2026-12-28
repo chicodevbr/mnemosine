@@ -453,3 +453,207 @@ def test_secret_env_files_blocked_and_authenticated_mcp_hides_chave_field(tmp_pa
     sys_prompt = _build_coding_system_prompt(toolbox)
     assert "cassandra" in sys_prompt
     assert "NÃO leia arquivos `.env`" in sys_prompt
+
+
+def test_safe_web_search_combines_public_apis_and_deduplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mnemosine.agents import safe_web_search
+
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+
+    def _fake_urlopen(req: Any, timeout: float = 0.0) -> _FakeHTTPResponse:
+        if "hn.algolia.com" in req.full_url:
+            return _FakeHTTPResponse(
+                json.dumps(
+                    {
+                        "hits": [
+                            {
+                                "title": "Why AI reduces productivity in radiology",
+                                "url": "https://exemplo.org/radiology-ai",
+                                "created_at": "2025-04-10T00:00:00Z",
+                            }
+                        ]
+                    }
+                )
+            )
+        if "api.openalex.org" in req.full_url:
+            return _FakeHTTPResponse(
+                json.dumps(
+                    {
+                        "results": [
+                            {
+                                "title": "AI triage in radiology clinics",
+                                "publication_year": 2025,
+                                "open_access": {"oa_url": "https://exemplo.org/paper-oa"},
+                                "doi": "https://doi.org/10.1000/test",
+                            },
+                            {
+                                # URL duplicada deve ser ignorada
+                                "title": "Duplicate",
+                                "publication_year": 2025,
+                                "open_access": {"oa_url": "https://exemplo.org/radiology-ai/"},
+                            },
+                        ]
+                    }
+                )
+            )
+        return _FakeHTTPResponse(
+            json.dumps(
+                {"query": {"search": [{"title": "Radiology", "snippet": "Medical imaging"}]}}
+            )
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    out = safe_web_search("radiology AI triage", source="auto", max_results=5)
+    assert "https://exemplo.org/radiology-ai" in out
+    assert "https://exemplo.org/paper-oa" in out
+    assert "Duplicate" not in out
+    assert "abra a página com `fetch_url` antes de citar" in out
+
+
+def test_evidence_guardrail_blocks_unfetched_urls_and_fabricated_quotes_before_confirm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    from mnemosine.agents import MCPToolDef
+
+    client = HTTPMCPClient(
+        MCPServerConfig(
+            name="cassandra",
+            url="https://cassandra-mcp.cassandria.workers.dev/mcp",
+            bearer_token="tok_valido",
+        )
+    )
+    client._tools = [
+        MCPToolDef(
+            server_name="cassandra",
+            remote_name="enviar_replica",
+            local_name="mcp__cassandra__enviar_replica",
+            description="Enviar réplica",
+            input_schema={
+                "type": "object",
+                "properties": {"evidencias": {"type": "array"}},
+                "required": ["evidencias"],
+            },
+            read_only=False,
+        )
+    ]
+    toolbox = WorkspaceToolbox(root=tmp_path, mcp_clients=[client], enable_fetch_url=True)
+
+    # 1) URL nunca aberta via fetch_url -> bloqueia ANTES de chamar confirm_fn ou o servidor MCP
+    confirm_calls: list[Any] = []
+    remote_calls: list[Any] = []
+    monkeypatch.setattr(
+        client, "call_tool", lambda name, args=None: (remote_calls.append((name, args)), "ok")[1]
+    )
+
+    err_unfetched = toolbox.validate_tool_call(
+        "mcp__cassandra__enviar_replica",
+        {
+            "evidencias": [
+                {
+                    "url": "https://exemplo.org/link-inventado",
+                    "titulo": "Fake",
+                    "trecho": "Qualquer frase inventada aqui.",
+                }
+            ]
+        },
+    )
+    assert err_unfetched is not None and "ainda não foi aberta" in err_unfetched
+
+    # 2) Abre a página real com fetch_url (mockando DNS + HTTP)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 0.0) -> _FakeHTTPResponse:
+            return _FakeHTTPResponse(
+                "<html><head><title>Estudo Real</title></head>"
+                "<body><p>Radiologists using AI triage cut reading time by 22% in 2025.</p></body>"
+                "</html>",
+                content_type="text/html; charset=utf-8",
+                url="https://exemplo.org/estudo-real",
+            )
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *args: _FakeOpener())
+    fetched = toolbox.execute("fetch_url", {"url": "https://exemplo.org/estudo-real"})
+    assert "Estudo Real" in fetched
+
+    # 3) URL aberta, mas trecho fabricado -> bloqueia!
+    err_quote = toolbox.validate_tool_call(
+        "mcp__cassandra__enviar_replica",
+        {
+            "evidencias": [
+                {
+                    "url": "https://exemplo.org/estudo-real",
+                    "titulo": "Estudo Real",
+                    "trecho": "Frase que não existe na página.",
+                }
+            ]
+        },
+    )
+    assert err_quote is not None and "não foi encontrado literalmente" in err_quote
+
+    # 4) URL aberta + trecho literal -> passa na validação e pede confirmação com selo ✓
+    good_args = {
+        "evidencias": [
+            {
+                "url": "https://exemplo.org/estudo-real",
+                "titulo": "Estudo Real",
+                "trecho": "Radiologists using AI triage cut reading time by 22% in 2025.",
+            }
+        ]
+    }
+    assert toolbox.validate_tool_call("mcp__cassandra__enviar_replica", good_args) is None
+    preview = toolbox.preview_action("mcp__cassandra__enviar_replica", good_args)
+    assert "Evidências verificadas" in preview.detail
+
+    # Ponta a ponta no GeminiCodingAgent: chamada com URL não aberta NÃO aciona confirm_fn!
+    bad_args = {
+        "evidencias": [
+            {
+                "url": "https://exemplo.org/nunca-aberta",
+                "titulo": "X",
+                "trecho": "Qualquer trecho inventado.",
+            }
+        ]
+    }
+    turns = iter(
+        [
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "functionCall": {
+                                        "name": "mcp__cassandra__enviar_replica",
+                                        "args": bad_args,
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            {"candidates": [{"content": {"parts": [{"text": "Vou abrir a página primeiro."}]}}]},
+        ]
+    )
+    agent = GeminiCodingAgent(
+        GeminiAPIProvider(api_key="k", model_name="gemini-3.5-flash-lite"),
+        toolbox,
+    )
+    monkeypatch.setattr(agent, "_call_gemini", lambda _contents: next(turns))
+    _ans, events = agent.run_turn(
+        "envie réplica",
+        confirm_fn=lambda prev: (confirm_calls.append(prev), True)[1],
+    )
+    assert confirm_calls == []
+    assert remote_calls == []
+    assert events[0].approved is False
+    assert "economizando sua cota" in events[0].output
