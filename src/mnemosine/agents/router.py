@@ -220,6 +220,27 @@ _SECRET_ASSIGN_RE = re.compile(
 REDACTED = "[segredo removido]"
 
 
+_ENV_LINE_SECRET_RE = re.compile(
+    r"(?m)^(\s*(?:export\s+)?[A-Z][A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|SENHA)[A-Z0-9_]*=)"
+    r"([\"']?)[^\s\"']{6,}\2[ \t]*$"
+)
+
+
+def redact_tool_output(text: str) -> str:
+    """Versão estreita de `redact_secrets` para saídas de ferramenta (arquivos, comandos).
+
+    Só troca chaves com prefixo conhecido e linhas no formato `.env` (`NOME_TOKEN=valor`).
+    Não mexe em código (`self.api_key = api_key`): o modelo edita a partir do que leu, e um
+    marcador no lugar do código voltaria gravado no arquivo.
+    """
+    if not text:
+        return text
+    out = _ENV_LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
+    for pattern in _SECRET_PATTERNS:
+        out = pattern.sub(REDACTED, out)
+    return out
+
+
 def redact_secrets(text: str) -> str:
     """Troca chaves e tokens por `[segredo removido]` antes de gravar no flywheel."""
     if not text:

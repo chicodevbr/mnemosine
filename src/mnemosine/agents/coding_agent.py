@@ -605,6 +605,7 @@ class HybridCodingCLI:
     def reset_session(self) -> None:
         for agent in self.coding_agents.values():
             agent.reset()
+        self.toolbox.reset_untrusted()
 
     def status_lines(self) -> list[str]:
         mn_state = (
