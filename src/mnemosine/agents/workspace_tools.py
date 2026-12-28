@@ -10,7 +10,7 @@ from __future__ import annotations
 import difflib
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from mnemosine.agents.mcp_client import (
     sanitize_schema_for_openai,
     validate_evidences_against_fetched,
 )
+from mnemosine.agents.router import REDACTED, redact_tool_output
 from mnemosine.agents.tools import safe_calc
 
 _IGNORED_DIRS: frozenset[str] = frozenset(
@@ -53,7 +54,15 @@ _DANGEROUS_CMD_PATTERNS = (
     re.compile(r"\bsudo\b", flags=re.IGNORECASE),
     re.compile(r"\bgit\s+reset\s+--hard\b", flags=re.IGNORECASE),
     re.compile(r"\bmkfs\b|\bdd\s+if=", flags=re.IGNORECASE),
+    # Comandos que despejam segredos: a saída iria para a API externa
+    re.compile(r"\.env\b|\bprintenv\b|(^|[;&|]\s*)env\s*($|[;&|])", flags=re.IGNORECASE),
+    re.compile(r"\bsecurity\s+find-(generic|internet)-password\b", flags=re.IGNORECASE),
+    re.compile(r"\.config/mnemosine\b|\.netrc\b|\.git-credentials\b", flags=re.IGNORECASE),
 )
+
+# Ferramentas que trazem texto de fora (página, busca, servidor MCP) para a conversa
+UNTRUSTED_CONTENT_TOOLS: frozenset[str] = frozenset({"fetch_url", "web_search"})
+UNTRUSTED_NOTE = " [conteúdo externo nesta sessão: confirme]"
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"edit_file", "write_file", "run_command"})
 
@@ -104,6 +113,10 @@ class WorkspaceToolbox:
         self._mcp_tools: dict[str, tuple[HTTPMCPClient, MCPToolDef]] = {}
         # Cache das páginas abertas via `fetch_url` nesta sessão para verificar evidências
         self._fetched_pages: dict[str, str] = {}
+        # Depois que uma página, busca ou MCP entra na conversa, um texto de fora pode pedir
+        # ações ("rode este comando"). Daí em diante toda ação pede confirmação explícita,
+        # mesmo com edições automáticas ou `t` ligados, até o histórico ser limpo.
+        self.untrusted_content_seen = False
         self.refresh_mcp_tools()
 
     def refresh_mcp_tools(self) -> None:
@@ -267,8 +280,26 @@ class WorkspaceToolbox:
 
     # ------------------------------------------------------------------ previews mutantes
 
+    def reset_untrusted(self) -> None:
+        """Chamado quando o histórico da sessão é limpo (`/clear`)."""
+        self.untrusted_content_seen = False
+
     def preview_action(self, tool_name: str, args: dict[str, Any]) -> ToolActionPreview:
+        """Monta a prévia; com conteúdo externo na sessão, toda ação pede confirmação."""
+        preview = self._build_preview(tool_name, args)
+        if self.untrusted_content_seen and not preview.dangerous:
+            preview = replace(preview, summary=preview.summary + UNTRUSTED_NOTE, dangerous=True)
+        return preview
+
+    def _build_preview(self, tool_name: str, args: dict[str, Any]) -> ToolActionPreview:
         """Monta a prévia humana (com diff unificado) antes de pedir confirmação."""
+        if tool_name in {"edit_file", "write_file"} and any(
+            REDACTED in str(args.get(key) or "") for key in ("replacement", "content")
+        ):
+            raise PermissionError(
+                f"o texto contém '{REDACTED}', que substituiu um segredo na leitura; "
+                "gravar isso apagaria o valor real. Edite só as linhas sem o marcador."
+            )
         if tool_name == "edit_file":
             rel = str(args.get("path") or "")
             target_str = str(args.get("target") or "")
@@ -422,7 +453,16 @@ class WorkspaceToolbox:
     # ------------------------------------------------------------------ despacho unificado
 
     def execute(self, tool_name: str, args: dict[str, Any]) -> str:
-        """Executa a ferramenta solicitada pelo modelo e devolve texto para o próximo turno."""
+        """Executa a ferramenta e devolve o texto para o modelo, sem segredos.
+
+        A saída vai para uma API externa: um `cat` de config, um log ou uma página podem trazer
+        chaves, que saem daqui como `[segredo removido]`.
+        """
+        if tool_name in UNTRUSTED_CONTENT_TOOLS or tool_name in self._mcp_tools:
+            self.untrusted_content_seen = True
+        return redact_tool_output(self._execute_raw(tool_name, args))
+
+    def _execute_raw(self, tool_name: str, args: dict[str, Any]) -> str:
         try:
             if tool_name == "list_files":
                 return self.list_files(
